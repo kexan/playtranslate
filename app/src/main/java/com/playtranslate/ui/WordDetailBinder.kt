@@ -777,7 +777,7 @@ class WordDetailBinder(
             val secondaryHost = buildContent(
                 content, entries, engine, sourceLangId, defResult, initialTranslations,
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
-                pageJitenIdentity,
+                pageArgs, pageJitenIdentity,
             )
             scrollView?.scrollTo(0, 0)
 
@@ -1223,6 +1223,7 @@ class WordDetailBinder(
         inflectedForms: List<InflectedForm>,
         tables: List<Pair<DictionaryEntry, ConjugationTable>> = emptyList(),
         lookupForm: String,
+        pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
     ): LinearLayout {
         // [primary] is the first entry. Header / Anki / character-breakdown
@@ -1231,7 +1232,7 @@ class WordDetailBinder(
         // Wiktionary-derived packs that POS-split into separate entries).
         val primary = entries.first()
         // ── Header block: headword + reading + badges ─────────────────────
-        addHeaderBlock(content, primary, sourceLangId, display, inflectedForms, jitenIdentity)
+        addHeaderBlock(content, primary, sourceLangId, display, inflectedForms, pageArgs, jitenIdentity)
 
         // ── Definitions group ─────────────────────────────────────────────
         // Target-driven render path: for non-English targets with a Native
@@ -1761,10 +1762,11 @@ class WordDetailBinder(
         sourceLangId: SourceLangId,
         display: HeadwordDisplay,
         inflectedForms: List<InflectedForm>,
+        pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
     ) {
         val written = display.written
-        val readingRows = entry.orderedReadingRows(readingHint)
+        val readingRows = entry.orderedReadingRows(pageArgs.reading)
         // Kana-only: the (single) reading just repeats the kana title. Draw the
         // accent on the TITLE itself, inline the speak icon to its right, and drop
         // the reading rows below — instead of repeating the kana.

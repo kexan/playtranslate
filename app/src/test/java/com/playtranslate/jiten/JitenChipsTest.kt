@@ -21,7 +21,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -266,22 +265,60 @@ class JitenChipsTest {
         configure()
         val session = repo.session()!!
         val gate = CompletableDeferred<Unit>()
+        val frequencyEntered = CompletableDeferred<Unit>()
         transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
         transport.respond(200, lookupBody(5))
-        transport.respondDelayed(200, frequencyBody(42), gate)
+        transport.respondDelayed(200, frequencyBody(42), gate) {
+            frequencyEntered.complete(Unit)
+        }
 
         val job = async(Dispatchers.Default) { loadJitenChips(repo, session, prefs, identity) }
-        withTimeout(5_000) {
-            while (transport.calls.none { it.url.endsWith("/frequency-ranks") }) {
-                delay(5)
-            }
-        }
+        withTimeout(5_000) { frequencyEntered.await() }
 
         repo.disconnect()
         gate.complete(Unit)
         val chips = withTimeout(5_000) { job.await() }
 
         assertEquals(JitenChips(), chips)
+    }
+
+    @Test
+    fun `malformed display preference is fail silent`() = runBlocking {
+        configure()
+        val session = repo.session()!!
+        sp().edit().putString("jiten_show_status", "not-a-bool").commit()
+
+        val chips = loadJitenChips(repo, session, prefs, identity)
+
+        assertEquals(JitenChips(), chips)
+        assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test
+    fun `attach with malformed display preference renders no chip without throwing`() = runBlocking {
+        configure()
+        sp().edit().putString("jiten_show_status", "not-a-bool").commit()
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            val job = scope.coroutineContext[Job]!!.children.single()
+            awaitUntil("attach coroutine done with malformed prefs") { job.isCompleted }
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
+            assertFalse(pillRow.isVisible)
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -372,9 +409,12 @@ class JitenChipsTest {
     fun `attach renders no chip after rotation between status and frequency`() = runBlocking {
         configure()
         val gate = CompletableDeferred<Unit>()
+        val frequencyEntered = CompletableDeferred<Unit>()
         transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
         transport.respond(200, lookupBody(5))
-        transport.respondDelayed(200, frequencyBody(42), gate)
+        transport.respondDelayed(200, frequencyBody(42), gate) {
+            frequencyEntered.complete(Unit)
+        }
         val pillRow = themedPillRow()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
@@ -389,11 +429,7 @@ class JitenChipsTest {
                 repository = repo,
             )
             val job = scope.coroutineContext[Job]!!.children.single()
-            withTimeout(5_000) {
-                while (transport.calls.none { it.url.endsWith("/frequency-ranks") }) {
-                    delay(5)
-                }
-            }
+            withTimeout(5_000) { frequencyEntered.await() }
             repo.disconnect()
             gate.complete(Unit)
             awaitUntil("attach coroutine done after rotation") { job.isCompleted }

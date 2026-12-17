@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.MainThread
 import androidx.core.view.isNotEmpty
 import androidx.core.view.isVisible
 import com.playtranslate.Prefs
@@ -47,11 +48,11 @@ internal suspend fun loadJitenChips(
     prefs: Prefs,
     identity: JitenWordIdentity?,
 ): JitenChips {
-    if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
-    val showStatus = prefs.jitenShowStatus
-    val showFrequency = prefs.jitenShowFrequency
-    if (!showStatus && !showFrequency) return JitenChips()
     return try {
+        if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
+        val showStatus = prefs.jitenShowStatus
+        val showFrequency = prefs.jitenShowFrequency
+        if (!showStatus && !showFrequency) return JitenChips()
         val key = repo.resolve(session, identity) ?: return JitenChips()
         if (!repo.isAccountCurrent(session)) return JitenChips()
 
@@ -85,6 +86,7 @@ object JitenWordDetail {
     internal const val STATUS_CHIP_TAG = "jiten_status_chip"
     internal const val FREQUENCY_CHIP_TAG = "jiten_frequency_chip"
 
+    @MainThread
     fun attach(
         ctx: Context,
         scope: CoroutineScope,
@@ -96,17 +98,24 @@ object JitenWordDetail {
         repository: JitenRepository = JitenRepository.get(ctx.applicationContext),
     ) {
         removeJitenChips(badgeRow)
-        if (sourceLangId != SourceLangId.JA) return
-        if (prefs.jitenApiKey.isBlank()) return
-        if (identity == null) return
-        if (!prefs.jitenShowStatus && !prefs.jitenShowFrequency) return
+        if (sourceLangId != SourceLangId.JA || identity == null) return
 
         scope.launch {
-            val session = repository.session() ?: return@launch
-            val chips = withContext(Dispatchers.IO) {
-                loadJitenChips(repository, session, prefs, identity)
+            val loaded = try {
+                if (prefs.jitenApiKey.isBlank()) return@launch
+                if (!prefs.jitenShowStatus && !prefs.jitenShowFrequency) return@launch
+                val session = repository.session() ?: return@launch
+                val chips = withContext(Dispatchers.IO) {
+                    loadJitenChips(repository, session, prefs, identity)
+                }
+                if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
+                session to chips
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@launch
             }
-            if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
+            val (session, chips) = loaded
             withContext(Dispatchers.Main) {
                 if (!isAlive() || !repository.isAccountCurrent(session)) return@withContext
                 removeJitenChips(badgeRow)
