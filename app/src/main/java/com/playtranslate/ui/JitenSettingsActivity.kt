@@ -106,7 +106,13 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             val latest = repo.session()
             currentSession = latest
             if (!session.sameAccountAs(latest)) {
-                syncDisplay = null
+                // Discard this resume's stale stats without erasing a display
+                // already published for the current account, but drop any
+                // leftover display owned by the superseded session.
+                val display = syncDisplay
+                if (display != null && !display.session.sameAccountAs(latest)) {
+                    syncDisplay = null
+                }
             } else if (session != null) {
                 if (stats != null) {
                     val previousFailed = syncDisplay
@@ -493,11 +499,13 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             return
         }
         syncInFlight = true
-        if (isAlive) render()
         syncJob = lifecycleScope.launch {
             try {
-                val session = repo.session() ?: return@launch
-                currentSession = session
+                // Reconcile the session before the first render of this sync
+                // so a click after an external account rotation cannot briefly
+                // paint the previous account's display.
+                val session = refreshCurrentSession() ?: return@launch
+                if (isAlive) render()
                 val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
                 result.onFailure { error -> error.cancellationOrNull()?.let { throw it } }
                 if (!isAlive || !repo.isAccountCurrent(session)) return@launch

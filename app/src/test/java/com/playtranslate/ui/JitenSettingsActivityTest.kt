@@ -18,6 +18,7 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.RecordingTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,6 +35,7 @@ import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * [JitenSettingsActivity]'s account transitions, with a real [JitenRepository]
@@ -60,6 +62,23 @@ class JitenSettingsActivityTest {
         override suspend fun await(): Unit {
             awaited.complete(Unit)
             delegate.await()
+        }
+    }
+
+    /** Lets the first state-lock acquisition pass (the resume's session read)
+     *  and holds the second (its `syncStats` read) until [release]. */
+    private class HoldSecondLockMutex(
+        private val release: CompletableDeferred<Unit>,
+        private val delegate: Mutex = Mutex(),
+    ) : Mutex by delegate {
+        private val count = AtomicInteger(0)
+        val entered = CompletableDeferred<Unit>()
+        override suspend fun lock(owner: Any?) {
+            if (count.incrementAndGet() == 2) {
+                entered.complete(Unit)
+                release.await()
+            }
+            delegate.lock(owner)
         }
     }
 
@@ -343,6 +362,123 @@ class JitenSettingsActivityTest {
         assertTrue(
             "new account shows its own never-synced state",
             texts.any { it == ctx.getString(R.string.jiten_settings_sync_never) },
+        )
+    }
+
+    @Test
+    fun `manual sync after external account rotation never renders prior account display`() {
+        prefs.jitenApiKey = "ak_A"
+        // Entry sync for A (2 tracked), validation for B, then the gated
+        // manual sync for B (1 tracked).
+        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        transport.respond(200, """{"mastered":0}""")
+        val syncBase = CompletableDeferred<Unit>()
+        val syncGate = SignalingGate(syncBase)
+        transport.respondDelayed(200, trackedBody(JitenKey(9, 0)), syncGate)
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
+        await("account A sync display") {
+            transport.calls.size == 1 &&
+                syncRow.isEnabled &&
+                allViews(root).filterIsInstance<TextView>().any {
+                    it.text.toString().startsWith("2 words tracked")
+                }
+        }
+        val aDoneText = allViews(root).filterIsInstance<TextView>()
+            .single { it.text.toString().startsWith("2 words tracked") }
+            .text.toString()
+        val failedText = ctx.getString(R.string.jiten_settings_sync_failed)
+        val neverText = ctx.getString(R.string.jiten_settings_sync_never)
+
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        idle()
+
+        syncRow.performClick()
+        await("manual sync in flight") { syncGate.awaited.isCompleted }
+        assertFalse("sync row disabled while in flight", syncRow.isEnabled)
+        val pendingTexts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertFalse(
+            "account A count/time must not render while B's manual sync is pending",
+            pendingTexts.any { it == aDoneText },
+        )
+        assertFalse(
+            "account A failure banner must not render while B's manual sync is pending",
+            pendingTexts.any { it == failedText },
+        )
+        assertTrue(
+            "account B shows its never-synced state while pending",
+            pendingTexts.any { it == neverText },
+        )
+
+        syncBase.complete(Unit)
+        await("account B manual sync display") {
+            syncRow.isEnabled &&
+                allViews(root).filterIsInstance<TextView>().any {
+                    it.text.toString().startsWith("1 words tracked")
+                }
+        }
+        repeat(5) { Thread.sleep(5); idle() }
+        val completedTexts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertFalse(completedTexts.any { it == aDoneText })
+        assertFalse(completedTexts.any { it == failedText })
+        assertTrue(completedTexts.any { it.startsWith("1 words tracked") })
+    }
+
+    @Test
+    fun `stale resume does not erase another account's sync display`() {
+        prefs.jitenApiKey = "ak_A"
+        transport.respond(200, trackedBody(JitenKey(1, 0)))
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
+        await("initial account A sync display") {
+            transport.calls.size == 1 &&
+                syncRow.isEnabled &&
+                allViews(root).filterIsInstance<TextView>().any {
+                    it.text.toString().startsWith("1 words tracked")
+                }
+        }
+        repeat(10) { Thread.sleep(5); idle() }
+
+        controller.pause()
+        val resumeGate = CompletableDeferred<Unit>()
+        val lock = HoldSecondLockMutex(resumeGate)
+        repo.stateLock = lock
+        controller.resume()
+        await("stale resume waiting for stats") { lock.entered.isCompleted }
+
+        // Rotate externally to B and let B publish its own display while A's
+        // resume stats load is still held open.
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        transport.respond(200, trackedBody(JitenKey(9, 0), JitenKey(10, 0), JitenKey(11, 0)))
+        idle()
+        syncRow.performClick()
+        await("account B sync display") {
+            syncRow.isEnabled &&
+                allViews(root).filterIsInstance<TextView>().any {
+                    it.text.toString().startsWith("3 words tracked")
+                }
+        }
+        val bDisplay = allViews(root).filterIsInstance<TextView>()
+            .single { it.text.toString().startsWith("3 words tracked") }
+            .text.toString()
+        repeat(10) { Thread.sleep(5); idle() }
+
+        // Release A's stale resume: it discards A's result without clearing
+        // the display already owned by B.
+        resumeGate.complete(Unit)
+        repeat(20) {
+            Thread.sleep(10)
+            idle()
+        }
+
+        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue(
+            "stale resume must not erase B's sync display",
+            texts.any { it == bDisplay },
         )
     }
 
