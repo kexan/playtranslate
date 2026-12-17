@@ -1,0 +1,59 @@
+package com.playtranslate.ui
+
+import android.content.Context
+import androidx.annotation.StringRes
+import com.playtranslate.R
+import com.playtranslate.jiten.JitenStatusAction
+import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenStatusUpdate
+import com.playtranslate.language.SourceLangId
+
+@StringRes
+fun jitenStatusRes(kind: JitenStatusKind): Int = when (kind) {
+    JitenStatusKind.NEW -> R.string.jiten_status_new
+    JitenStatusKind.MASTERED -> R.string.jiten_status_mastered
+    JitenStatusKind.MATURE -> R.string.jiten_status_mature
+    JitenStatusKind.LEARNING -> R.string.jiten_status_learning
+    JitenStatusKind.DUE -> R.string.jiten_status_due
+    JitenStatusKind.BLACKLISTED -> R.string.jiten_status_blacklisted
+    JitenStatusKind.SUSPENDED -> R.string.jiten_status_suspended
+    JitenStatusKind.REDUNDANT -> R.string.jiten_status_redundant
+    JitenStatusKind.TRACKED -> R.string.jiten_status_tracked
+}
+
+/** The status pill label, or null when there is no status to show. */
+fun jitenStatusText(ctx: Context, kinds: List<JitenStatusKind>): String? {
+    if (kinds.isEmpty()) return null
+    val joined = kinds.joinToString(" · ") { ctx.getString(jitenStatusRes(it)) }
+    return ctx.getString(R.string.jiten_status_prefix, joined)
+}
+
+@StringRes
+fun jitenStatusActionRes(action: JitenStatusAction): Int = when (action) {
+    JitenStatusAction.MASTER -> R.string.jiten_status_action_master
+    JitenStatusAction.UNMASTER -> R.string.jiten_status_action_unmaster
+    JitenStatusAction.NONE -> 0
+}
+
+/** Toast for a completed status action, distinguishing a read-back failure
+ *  ("Updated in Jiten") from an unchanged state. */
+@StringRes
+fun jitenStatusUpdateToastRes(requested: JitenStatusAction, update: JitenStatusUpdate): Int {
+    if (!update.applied) return R.string.jiten_status_changed
+    val states = update.states ?: return R.string.jiten_status_updated
+    return when (requested) {
+        JitenStatusAction.MASTER ->
+            if (5 in states) R.string.jiten_status_mastered_toast
+            else R.string.jiten_status_unchanged
+        JitenStatusAction.UNMASTER ->
+            if (5 !in states) R.string.jiten_status_unmastered_toast
+            else R.string.jiten_status_unchanged
+        JitenStatusAction.NONE -> R.string.jiten_status_unchanged
+    }
+}
+
+fun showJitenWordAction(
+    configured: Boolean,
+    deckId: Int,
+    sourceLangId: SourceLangId,
+): Boolean = configured && deckId >= 0 && sourceLangId == SourceLangId.JA

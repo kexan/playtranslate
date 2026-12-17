@@ -1,0 +1,239 @@
+package com.playtranslate.ui
+
+import android.content.Context
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.core.view.isNotEmpty
+import androidx.core.view.isVisible
+import com.playtranslate.Prefs
+import com.playtranslate.R
+import com.playtranslate.jiten.JitenKey
+import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSession
+import com.playtranslate.jiten.JitenStatusAction
+import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenStatusAction
+import com.playtranslate.jiten.jitenStatusKinds
+import com.playtranslate.language.SourceLangId
+import com.playtranslate.themeColor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class JitenChips(
+    val key: JitenKey? = null,
+    val status: List<JitenStatusKind> = emptyList(),
+    val action: JitenStatusAction = JitenStatusAction.NONE,
+    val frequencyRank: Int? = null,
+)
+
+/**
+ * Resolve the word's Jiten key and load the display chips for [session].
+ * Any non-cancellation failure degrades to empty/partial chips; the account
+ * token is re-checked after every suspending step so an account rotation
+ * can never render another account's data.
+ */
+internal suspend fun loadJitenChips(
+    repo: JitenRepository,
+    session: JitenSession,
+    prefs: Prefs,
+    identity: JitenWordIdentity?,
+): JitenChips {
+    if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
+    val showStatus = prefs.jitenShowStatus
+    val showFrequency = prefs.jitenShowFrequency
+    if (!showStatus && !showFrequency) return JitenChips()
+    return try {
+        val key = repo.resolve(session, identity) ?: return JitenChips()
+        if (!repo.isAccountCurrent(session)) return JitenChips()
+
+        var kinds: List<JitenStatusKind> = emptyList()
+        var action = JitenStatusAction.NONE
+        if (showStatus) {
+            val snapshot = repo.status(session, key)
+            if (!repo.isAccountCurrent(session)) return JitenChips()
+            kinds = jitenStatusKinds(snapshot?.states, snapshot?.tracked == true)
+            action = if (snapshot?.authoritative == true) {
+                jitenStatusAction(snapshot.states)
+            } else {
+                JitenStatusAction.NONE
+            }
+        }
+
+        var rank: Int? = null
+        if (showFrequency) {
+            rank = repo.frequency(session, key)?.global?.rank?.takeIf { it > 0 }
+        }
+        if (!repo.isAccountCurrent(session)) return JitenChips()
+        JitenChips(key = key, status = kinds, action = action, frequencyRank = rank)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        JitenChips()
+    }
+}
+
+object JitenWordDetail {
+    internal const val STATUS_CHIP_TAG = "jiten_status_chip"
+    internal const val FREQUENCY_CHIP_TAG = "jiten_frequency_chip"
+
+    fun attach(
+        ctx: Context,
+        scope: CoroutineScope,
+        badgeRow: FlowLayout,
+        isAlive: () -> Boolean,
+        prefs: Prefs,
+        sourceLangId: SourceLangId,
+        identity: JitenWordIdentity?,
+        repository: JitenRepository = JitenRepository.get(ctx.applicationContext),
+    ) {
+        removeJitenChips(badgeRow)
+        if (sourceLangId != SourceLangId.JA) return
+        if (prefs.jitenApiKey.isBlank()) return
+        if (identity == null) return
+        if (!prefs.jitenShowStatus && !prefs.jitenShowFrequency) return
+
+        scope.launch {
+            val session = repository.session() ?: return@launch
+            val chips = withContext(Dispatchers.IO) {
+                loadJitenChips(repository, session, prefs, identity)
+            }
+            if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
+            withContext(Dispatchers.Main) {
+                if (!isAlive() || !repository.isAccountCurrent(session)) return@withContext
+                removeJitenChips(badgeRow)
+
+                val statusText = jitenStatusText(ctx, chips.status)
+                if (statusText != null) {
+                    val pill = buildJitenPill(ctx, statusText, STATUS_CHIP_TAG)
+                    addJitenChip(ctx, badgeRow, pill)
+                    var statusKinds = chips.status
+                    var statusAction = chips.action
+
+                    fun applyStatus(kinds: List<JitenStatusKind>, action: JitenStatusAction) {
+                        statusKinds = kinds
+                        statusAction = action
+                        pill.text = jitenStatusText(ctx, kinds).orEmpty()
+                        if (action != JitenStatusAction.NONE) {
+                            pill.setOnClickListener {
+                                if (!pill.isEnabled) return@setOnClickListener
+                                val key = chips.key ?: return@setOnClickListener
+                                val requested = statusAction
+                                if (requested == JitenStatusAction.NONE) return@setOnClickListener
+                                pill.isEnabled = false
+                                scope.launch {
+                                    val result = repository.setStatusAction(session, key, requested)
+                                    if (!isAlive() || !repository.isAccountCurrent(session)) {
+                                        return@launch
+                                    }
+                                    withContext(Dispatchers.Main) {
+                                        if (!isAlive() || !repository.isAccountCurrent(session)) {
+                                            return@withContext
+                                        }
+                                        result.fold(
+                                            onSuccess = { update ->
+                                                Toast.makeText(
+                                                    ctx,
+                                                    jitenStatusUpdateToastRes(requested, update),
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                if (update.states != null) {
+                                                    applyStatus(
+                                                        jitenStatusKinds(update.states, update.tracked),
+                                                        jitenStatusAction(update.states),
+                                                    )
+                                                } else {
+                                                    applyStatus(statusKinds, JitenStatusAction.NONE)
+                                                }
+                                                pill.isEnabled = true
+                                            },
+                                            onFailure = {
+                                                Toast.makeText(
+                                                    ctx,
+                                                    R.string.jiten_status_update_failed,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                                pill.isEnabled = true
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                            pill.isClickable = true
+                            pill.contentDescription = ctx.getString(jitenStatusActionRes(action))
+                            pill.isEnabled = true
+                        } else {
+                            pill.setOnClickListener(null)
+                            pill.isClickable = false
+                            pill.isFocusable = false
+                            pill.contentDescription = null
+                            pill.isEnabled = true
+                        }
+                    }
+
+                    applyStatus(statusKinds, statusAction)
+                }
+
+                val rank = chips.frequencyRank
+                if (rank != null) {
+                    val frequencyPill = buildJitenPill(
+                        ctx,
+                        ctx.getString(R.string.jiten_frequency_chip, rank),
+                        FREQUENCY_CHIP_TAG,
+                    )
+                    addJitenChip(ctx, badgeRow, frequencyPill)
+                }
+                badgeRow.isVisible = badgeRow.isNotEmpty()
+            }
+        }
+    }
+}
+
+private fun removeJitenChips(badgeRow: FlowLayout) {
+    for (i in badgeRow.childCount - 1 downTo 0) {
+        val tag = badgeRow.getChildAt(i).tag
+        if (tag == JitenWordDetail.STATUS_CHIP_TAG || tag == JitenWordDetail.FREQUENCY_CHIP_TAG) {
+            badgeRow.removeViewAt(i)
+        }
+    }
+    badgeRow.isVisible = badgeRow.isNotEmpty()
+}
+
+private fun addJitenChip(ctx: Context, badgeRow: FlowLayout, pill: TextView) {
+    if (badgeRow.isNotEmpty()) {
+        val margin = (6 * ctx.resources.displayMetrics.density).toInt()
+        (pill.layoutParams as? LinearLayout.LayoutParams)?.marginStart = margin
+    }
+    badgeRow.addView(pill)
+}
+
+private fun buildJitenPill(ctx: Context, text: String, tag: String): TextView {
+    val density = ctx.resources.displayMetrics.density
+    val hPad = (10 * density).toInt()
+    val vPad = (3 * density).toInt()
+    return TextView(ctx).apply {
+        this.text = text
+        setTextColor(ctx.themeColor(R.attr.ptTextMuted))
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable().apply {
+            cornerRadius = 4f * density
+            setColor(ctx.themeColor(R.attr.ptSurface))
+        }
+        setPadding(hPad, vPad, hPad, vPad)
+        this.tag = tag
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+        )
+    }
+}

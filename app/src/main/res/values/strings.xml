@@ -4845,6 +4845,27 @@
     <string name="jiten_settings_disconnected_toast">Disconnected from Jiten</string>
     <string name="jiten_settings_saved_toast">Connected to Jiten</string>
 
+    <!-- Jiten word-detail chips: status pill, frequency pill and status toasts. -->
+    <string name="jiten_status_prefix">Jiten: <xliff:g id="status" example="Mastered">%1$s</xliff:g></string>
+    <string name="jiten_status_new">New</string>
+    <string name="jiten_status_mastered">Mastered</string>
+    <string name="jiten_status_mature">Mature</string>
+    <string name="jiten_status_learning">Learning</string>
+    <string name="jiten_status_due">Due</string>
+    <string name="jiten_status_blacklisted">Blacklisted</string>
+    <string name="jiten_status_suspended">Suspended</string>
+    <string name="jiten_status_redundant">Known form</string>
+    <string name="jiten_status_tracked">Tracked</string>
+    <string name="jiten_status_action_master">Master in Jiten</string>
+    <string name="jiten_status_action_unmaster">Unmaster in Jiten</string>
+    <string name="jiten_status_mastered_toast">Mastered in Jiten</string>
+    <string name="jiten_status_unmastered_toast">Unmastered in Jiten</string>
+    <string name="jiten_status_unchanged">Jiten state unchanged</string>
+    <string name="jiten_status_changed">Jiten state changed — pill updated</string>
+    <string name="jiten_status_updated">Updated in Jiten</string>
+    <string name="jiten_status_update_failed">Couldn\'t update Jiten status</string>
+    <string name="jiten_frequency_chip">Jiten #<xliff:g id="rank" example="42">%1$d</xliff:g></string>
+
     <!-- ═══════════════════════════════════════════════════════════════
          SETTINGS — Text-to-Speech section
          ═══════════════════════════════════════════════════════════════ -->

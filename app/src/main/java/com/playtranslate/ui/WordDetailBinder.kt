@@ -36,6 +36,8 @@ import com.playtranslate.ask.explanation
 import com.playtranslate.audio.AudioRequest
 import com.playtranslate.audio.PlayOutcome
 import com.playtranslate.audio.PronunciationPlayer
+import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenWordIdentity
 import com.playtranslate.language.DefinitionResolver
 import com.playtranslate.language.DefinitionResult
 import com.playtranslate.language.InflectedForm
@@ -456,6 +458,12 @@ class WordDetailBinder(
     private var headerBadgeFlow: FlowLayout? = null
     private var headerWord: String? = null
 
+    /** The resolved page's Jiten identity, prepared once when [primary] is
+     *  known so the header's status/frequency chips use the same word the
+     *  page displays. Null until primary resolves or when the entry has no
+     *  JMdict pack id. */
+    private var pageJitenIdentity: JitenWordIdentity? = null
+
     /** The reading the opener showed ([Args.reading], e.g. 明日 → あす):
      *  bolds the matching reading row and picks the Anki and one-tap
      *  headwords inside the entry the key resolved. Never the key's reading
@@ -556,6 +564,8 @@ class WordDetailBinder(
      *  toolbar's visibility). */
     fun bind(root: View, args: Args) {
         this.args = args
+        val pageArgs = args
+        pageJitenIdentity = null
         // [word] is what the page shows and saves (the header seed, the Anki
         // card's word); [lookupForm] is what it resolves and selects with.
         val word = args.word
@@ -761,9 +771,13 @@ class WordDetailBinder(
             // same chain the header draws from it.
             val wordSpan = TokenSpan(surface ?: lookupForm, lookupForm, args.lookupReading, tokenTags)
             val display = pageHeadwordDisplay(primary, word, lookupForm)
+            pageJitenIdentity = jitenWordIdentity(
+                primary, display, lookupForm, readingHint, pageArgs.surface,
+            )
             val secondaryHost = buildContent(
                 content, entries, engine, sourceLangId, defResult, initialTranslations,
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
+                pageJitenIdentity,
             )
             scrollView?.scrollTo(0, 0)
 
@@ -1209,6 +1223,7 @@ class WordDetailBinder(
         inflectedForms: List<InflectedForm>,
         tables: List<Pair<DictionaryEntry, ConjugationTable>> = emptyList(),
         lookupForm: String,
+        jitenIdentity: JitenWordIdentity?,
     ): LinearLayout {
         // [primary] is the first entry. Header / Anki / character-breakdown
         // sections are word-level, so they pull from primary even when the
@@ -1216,7 +1231,7 @@ class WordDetailBinder(
         // Wiktionary-derived packs that POS-split into separate entries).
         val primary = entries.first()
         // ── Header block: headword + reading + badges ─────────────────────
-        addHeaderBlock(content, primary, sourceLangId, display, inflectedForms)
+        addHeaderBlock(content, primary, sourceLangId, display, inflectedForms, jitenIdentity)
 
         // ── Definitions group ─────────────────────────────────────────────
         // Target-driven render path: for non-English targets with a Native
@@ -1746,6 +1761,7 @@ class WordDetailBinder(
         sourceLangId: SourceLangId,
         display: HeadwordDisplay,
         inflectedForms: List<InflectedForm>,
+        jitenIdentity: JitenWordIdentity?,
     ) {
         val written = display.written
         val readingRows = entry.orderedReadingRows(readingHint)
@@ -1880,6 +1896,17 @@ class WordDetailBinder(
         headerBadgeFlow = badgeRow
         headerWord = written
         maybeAddAnkiDeckBadge(badgeRow, written)
+        if (sourceLangId == SourceLangId.JA) {
+            JitenWordDetail.attach(
+                ctx = ctx,
+                scope = scope,
+                badgeRow = badgeRow,
+                isAlive = { ui.isAlive },
+                prefs = Prefs(ctx.applicationContext),
+                sourceLangId = sourceLangId,
+                identity = jitenIdentity,
+            )
+        }
 
         parent.addView(block)
     }
