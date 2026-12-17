@@ -879,6 +879,37 @@ class JitenRepositoryTest {
         }
 
     @Test
+    fun `resolveResult keeps request failures while resolve stays silent and both cache matches`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val identity = JitenWordIdentity(123, "食べる", "たべる", "食べる")
+
+        transport.respond(503, """{}""")
+        val failed = repo.resolveResult(session, identity)
+        assertTrue(failed.isFailure)
+        assertEquals(503, (failed.exceptionOrNull() as JitenApiException).statusCode)
+
+        transport.respond(503, """{}""")
+        assertNull(repo.resolve(session, identity))
+
+        transport.respond(200, """{"resolved":[]}""")
+        val empty = repo.resolveResult(session, identity)
+        assertTrue(empty.isSuccess)
+        assertNull(empty.getOrNull())
+
+        transport.respond(200, resolvedBody(999, "食べる", "たべる", 1))
+        val mismatch = repo.resolveResult(session, identity)
+        assertTrue(mismatch.isSuccess)
+        assertNull(mismatch.getOrNull())
+
+        transport.respond(200, resolvedBody(123, "食べる", "たべる", 1))
+        val key = repo.resolveResult(session, identity).getOrThrow()
+        assertEquals(JitenKey(123, 1), key)
+        assertEquals(key, cache.resolved(session.owner, JitenCache.resolveKey(identity)))
+    }
+
+    @Test
     fun `frequency uses fresh cache, stale fallback on failure, and refetches after ttl`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

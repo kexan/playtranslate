@@ -144,6 +144,57 @@ class JitenSaveTest {
     }
 
     @Test
+    fun `short sentence without target is skipped and omitted from the add body`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(200, resolvedBody())
+        transport.respond(200, addBody(success = true, sentenceStored = null))
+
+        val outcome = saveWordToJiten(repo, session, identity, "今日は晴れ。")
+
+        assertEquals(JitenSaveOutcome.Added(null, true, false), outcome)
+        val body = transport.calls.last().body!!
+        assertTrue("sentence must be omitted: $body", !body.contains("sentence"))
+    }
+
+    @Test
+    fun `resolve 500 returns failed without issuing a word post`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(500, """{}""")
+
+        val outcome = saveWordToJiten(repo, session, identity, null)
+
+        val failed = outcome as JitenSaveOutcome.Failed
+        assertEquals(500, failed.statusCode)
+        assertEquals(1, transport.calls.size)
+        assertTrue(noDeckWordPost())
+    }
+
+    @Test
+    fun `resolve 401 returns failed without issuing a word post`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(401, """{"secret":"revoked"}""")
+
+        val outcome = saveWordToJiten(repo, session, identity, null)
+
+        val failed = outcome as JitenSaveOutcome.Failed
+        assertEquals(401, failed.statusCode)
+        assertEquals(1, transport.calls.size)
+        assertTrue(noDeckWordPost())
+    }
+
+    @Test
+    fun `add success false returns failed rejection`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(200, resolvedBody())
+        transport.respond(200, addBody(success = false))
+
+        val outcome = saveWordToJiten(repo, session, identity, "食べる。")
+
+        val failed = outcome as JitenSaveOutcome.Failed
+        assertEquals("Jiten rejected the word", failed.message)
+    }
+
+    @Test
     fun `sentence limit reached returns added false false true`() = runBlocking {
         val session = repo.session()!!
         transport.respond(200, resolvedBody())

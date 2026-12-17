@@ -24,7 +24,13 @@ suspend fun saveWordToJiten(
 ): JitenSaveOutcome {
     if (session.deckId < 0) return JitenSaveOutcome.NoDeck
     val key = try {
-        repo.resolve(session, identity)
+        repo.resolveResult(session, identity).getOrElse { e ->
+            if (e is CancellationException) throw e
+            return JitenSaveOutcome.Failed(
+                statusCode = (e as? JitenApiException)?.statusCode,
+                message = e.message,
+            )
+        }
     } catch (e: CancellationException) {
         throw e
     } catch (e: JitenAccountChangedException) {

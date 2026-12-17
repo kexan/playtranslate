@@ -136,33 +136,42 @@ class JitenRepository(
             true
         }
 
-    suspend fun resolve(session: JitenSession, identity: JitenWordIdentity): JitenKey? {
+    suspend fun resolve(session: JitenSession, identity: JitenWordIdentity): JitenKey? =
+        resolveResult(session, identity).getOrNull()
+
+    /** Like [resolve] but keeps transport/API failures as a failed [Result],
+     *  so write paths can distinguish them from an empty or mismatched
+     *  response (success(null)). Account changes still throw
+     *  [JitenAccountChangedException]. */
+    suspend fun resolveResult(session: JitenSession, identity: JitenWordIdentity): Result<JitenKey?> {
         val cacheKey = JitenCache.resolveKey(identity)
         val cached = stateLock.withLock {
             if (!isAccountCurrentLocked(session)) throw JitenAccountChangedException()
             withContext(Dispatchers.IO) { cache.resolved(session.owner, cacheKey) }
         }
-        if (cached != null) return cached
+        if (cached != null) return Result.success(cached)
 
         val responseResult = runCatchingNonCancellation {
             client.resolveWord(session.apiKey, identity.word, identity.reading)
         }
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) throw JitenAccountChangedException()
-            if (responseResult.isFailure) return@withLock null
-            val item = responseResult.getOrNull() ?: return@withLock null
+            if (responseResult.isFailure) {
+                return@withLock Result.failure(responseResult.exceptionOrNull()!!)
+            }
+            val item = responseResult.getOrNull() ?: return@withLock Result.success(null)
             if (item.wordId != identity.packId ||
                 item.word != identity.word ||
                 item.reading != (identity.reading ?: "")
             ) {
-                return@withLock null
+                return@withLock Result.success(null)
             }
             val key = JitenKey(item.wordId, item.readingIndex)
             withContext(Dispatchers.IO) {
                 cache.bindOwner(session.owner)
                 cache.putResolved(session.owner, cacheKey, key)
             }
-            key
+            Result.success(key)
         }
     }
 
