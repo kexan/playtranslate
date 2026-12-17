@@ -4817,6 +4817,34 @@
          opens the Anki page, which says what to do next. One line. -->
     <string name="settings_anki_setup_summary">Save words and sentences as flashcards</string>
 
+    <!-- Jiten integration: root Settings hub cell and the Jiten settings page. -->
+    <string name="settings_cell_jiten" translatable="false">Jiten</string>
+    <string name="settings_jiten_summary_setup">Connect your Jiten account</string>
+    <string name="settings_jiten_summary_no_deck">Choose a study deck</string>
+    <string name="settings_jiten_summary_deck">Connected · <xliff:g id="deck_name" example="Mining">%1$s</xliff:g></string>
+    <string name="jiten_settings_title" translatable="false">Jiten</string>
+    <string name="jiten_settings_description">Connect your Jiten account with an API key from jiten.moe/settings to see word status and frequency, and to save words to Jiten study decks.</string>
+    <string name="jiten_settings_api_key_label">API key</string>
+    <string name="jiten_settings_connect">Connect</string>
+    <string name="jiten_settings_connected">Connected</string>
+    <string name="jiten_settings_disconnect">Disconnect</string>
+    <string name="jiten_settings_invalid_key">That API key was not accepted by Jiten.</string>
+    <string name="jiten_settings_storage_error">Couldn\'t save the API key on this device.</string>
+    <string name="jiten_settings_network_error">Couldn\'t reach Jiten. Check your connection and try again.</string>
+    <string name="jiten_settings_deck_row">Study deck</string>
+    <string name="jiten_settings_deck_none">Not selected</string>
+    <string name="jiten_settings_no_static_decks">Create a static study deck on Jiten first.</string>
+    <string name="jiten_settings_show_status">Show word status</string>
+    <string name="jiten_settings_show_frequency">Show Jiten frequency</string>
+    <string name="jiten_settings_sync_now">Sync known words</string>
+    <string name="jiten_settings_sync_never">Never synced</string>
+    <string name="jiten_settings_sync_done"><xliff:g id="count" example="1200">%1$d</xliff:g> words tracked</string>
+    <string name="jiten_settings_sync_failed">Sync failed — tap to retry</string>
+    <string name="jiten_settings_sync_busy">Sync already running</string>
+    <string name="jiten_settings_open_website">Open jiten.moe settings</string>
+    <string name="jiten_settings_disconnected_toast">Disconnected from Jiten</string>
+    <string name="jiten_settings_saved_toast">Connected to Jiten</string>
+
     <!-- ═══════════════════════════════════════════════════════════════
          SETTINGS — Text-to-Speech section
          ═══════════════════════════════════════════════════════════════ -->

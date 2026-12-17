@@ -362,6 +362,14 @@
             android:parentActivityName=".MainActivity"
             android:theme="@style/Theme.PlayTranslate" />
 
+        <!-- Jiten settings sub-page (API key, study deck, display switches,
+             known-word sync), launched from Settings → Language learning. -->
+        <activity
+            android:name=".ui.JitenSettingsActivity"
+            android:exported="false"
+            android:parentActivityName=".MainActivity"
+            android:theme="@style/Theme.PlayTranslate" />
+
         <!-- Translation services sub-page (online + offline backends), launched from Settings → Configure. -->
         <activity
             android:name=".ui.TranslationServicesActivity"

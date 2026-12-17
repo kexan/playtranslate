@@ -10,6 +10,7 @@ import com.playtranslate.OverlayMode
 import com.playtranslate.Prefs
 import com.playtranslate.PtJson
 import com.playtranslate.R
+import com.playtranslate.TestSecretCodec
 import com.playtranslate.audio.localaudio.LocalAudioFixture
 import com.playtranslate.audio.online.OnlineTtsChoice
 import com.playtranslate.audio.online.OnlineTtsConfig
@@ -767,6 +768,33 @@ class RootSettingsViewModelTest {
         val s = RootSettingsViewModel(app).state.value.appearanceSummary
         assertTrue(s.startsWith("System")) // default theme mode
         assertTrue(s.endsWith("Aqua"))     // default accent
+    }
+
+    // ── Jiten digest ──────────────────────────────────────────────────────
+
+    @Test fun `jiten cell seeds as setup while no key is saved`() {
+        val vm = RootSettingsViewModel(app)
+        assertEquals(ctx.getString(R.string.settings_jiten_summary_setup), vm.state.value.jitenSummary)
+    }
+
+    @Test fun `jiten summary asks for a deck once a key is saved`() {
+        val prefs = Prefs(ctx, TestSecretCodec())
+        prefs.jitenApiKey = "ak_test"
+        assertEquals(
+            ctx.getString(R.string.settings_jiten_summary_no_deck),
+            jitenSettingsSummary(prefs, ctx),
+        )
+    }
+
+    @Test fun `jiten summary names the selected deck`() {
+        val prefs = Prefs(ctx, TestSecretCodec())
+        prefs.jitenApiKey = "ak_test"
+        prefs.jitenDeckId = 7
+        prefs.jitenDeckName = "Mining"
+        assertEquals(
+            ctx.getString(R.string.settings_jiten_summary_deck, "Mining"),
+            jitenSettingsSummary(prefs, ctx),
+        )
     }
 
     private companion object {

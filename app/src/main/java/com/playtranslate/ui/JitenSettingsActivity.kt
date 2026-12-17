@@ -1,0 +1,445 @@
+package com.playtranslate.ui
+
+import android.content.Intent
+import android.content.res.ColorStateList
+import android.os.Bundle
+import android.text.InputType
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.annotation.StringRes
+import androidx.appcompat.app.AlertDialog
+import androidx.core.net.toUri
+import androidx.core.view.isVisible
+import androidx.lifecycle.lifecycleScope
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.playtranslate.Prefs
+import com.playtranslate.R
+import com.playtranslate.jiten.JitenApiException
+import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSession
+import com.playtranslate.jiten.JitenStorageException
+import com.playtranslate.jiten.JitenStudyDeck
+import com.playtranslate.jiten.staticJitenDecks
+import com.playtranslate.themeColor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Jiten settings sub-page (Settings → Language learning → Jiten): connect an
+ * account by API key, choose a static study deck, toggle the word-status and
+ * frequency displays, and sync known words from Jiten.
+ *
+ * All repository suspending calls run inside [lifecycleScope] coroutines — a
+ * [JitenSession] is captured inside the coroutine that uses it, so an account
+ * rotation cannot leave an old session driving the UI. [render] is a pure
+ * view pass over already-loaded fields and [JitenRepository.isConfigured].
+ */
+class JitenSettingsActivity : SettingsSubPageActivity() {
+
+    override val layoutResId = R.layout.activity_jiten_settings
+
+    private lateinit var prefs: Prefs
+    private lateinit var repo: JitenRepository
+
+    private var syncJob: Job? = null
+    private var connectJob: Job? = null
+    private var disconnectJob: Job? = null
+    private var syncInFlight = false
+    private var connectInFlight = false
+    private var disconnectInFlight = false
+    private var lastSyncFailed = false
+    private var entrySynced = false
+    private var trackedCount = 0
+    private var lastSyncAt = 0L
+    private var isAlive = false
+    private var settingSwitches = false
+
+    private lateinit var apiKeyInput: EditText
+    private lateinit var connectButton: MaterialButton
+    private lateinit var disconnectButton: MaterialButton
+    private lateinit var deckValue: TextView
+    private lateinit var showStatusSwitch: MaterialSwitch
+    private lateinit var showFrequencySwitch: MaterialSwitch
+    private lateinit var syncRow: View
+    private lateinit var syncStatus: TextView
+
+    override fun onContentCreated(savedInstanceState: Bundle?) {
+        prefs = Prefs(this)
+        repo = JitenRepository.get(this)
+        isAlive = true
+        buildContent(findViewById(R.id.jitenSettingsContent))
+        render()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isAlive) return
+        lifecycleScope.launch {
+            val pair = withContext(Dispatchers.IO) { repo.trackedCount() to repo.lastSyncAt() }
+            trackedCount = pair.first
+            lastSyncAt = pair.second
+            if (isAlive) render()
+        }
+        if (!entrySynced && repo.isConfigured) {
+            entrySynced = true
+            startSync()
+        }
+    }
+
+    override fun onDestroy() {
+        isAlive = false
+        super.onDestroy()
+    }
+
+    // ── Content ──────────────────────────────────────────────────────────
+
+    private fun buildContent(column: LinearLayout) {
+        val density = resources.displayMetrics.density
+        val inflater = LayoutInflater.from(this)
+
+        column.addView(TextView(this).apply {
+            text = getString(R.string.jiten_settings_description)
+            setTextColor(themeColor(R.attr.ptTextMuted))
+            textSize = 13f
+            setLineSpacing(2 * density, 1f)
+            setPadding(dp(4), dp(12), dp(4), dp(16))
+        })
+
+        // API key card: label, input, connect/disconnect actions.
+        val apiCard = newCard(topMarginDp = 0)
+        val apiContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(14), dp(16), dp(12))
+        }
+        apiContent.addView(TextView(this).apply {
+            text = getString(R.string.jiten_settings_api_key_label)
+            setTextAppearance(R.style.Text_PT_FieldLabel)
+            setTextColor(themeColor(R.attr.ptText))
+        })
+        apiKeyInput = EditText(this).apply {
+            setTextColor(themeColor(R.attr.ptText))
+            setHintTextColor(themeColor(R.attr.ptTextHint))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            isSingleLine = true
+            imeOptions = EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_DONE) {
+                    connect()
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+        apiContent.addView(
+            apiKeyInput,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) },
+        )
+
+        connectButton = MaterialButton(this).apply {
+            text = getString(R.string.jiten_settings_connect)
+            isAllCaps = false
+            setOnClickListener { connect() }
+        }
+        disconnectButton = MaterialButton(this).apply {
+            text = getString(R.string.jiten_settings_disconnect)
+            isAllCaps = false
+            setTextColor(themeColor(R.attr.ptAccent))
+            setOnClickListener { disconnect() }
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        actions.addView(connectButton)
+        actions.addView(
+            disconnectButton,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { marginStart = dp(8) },
+        )
+        apiContent.addView(
+            actions,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(6) },
+        )
+        apiCard.addView(apiContent)
+        column.addView(apiCard)
+
+        // Study deck picker row.
+        val deckCard = newCard(topMarginDp = 12)
+        val deckRow = inflater.inflate(R.layout.settings_row_value, deckCard, false)
+        deckRow.findViewById<TextView>(R.id.tvRowTitle).text =
+            getString(R.string.jiten_settings_deck_row)
+        deckRow.findViewById<TextView>(R.id.tvRowValue).text = ""
+        deckRow.findViewById<ImageView>(R.id.ivRowChevron).imageTintList =
+            ColorStateList.valueOf(themeColor(R.attr.ptTextMuted))
+        deckValue = deckRow.findViewById(R.id.tvRowValue)
+        deckRow.setOnClickListener { pickDeck() }
+        deckCard.addView(deckRow)
+        column.addView(deckCard)
+
+        // Display switches.
+        val displayCard = newCard(topMarginDp = 12)
+        showStatusSwitch = switchRow(
+            inflater, displayCard, R.string.jiten_settings_show_status,
+        ) { checked ->
+            prefs.jitenShowStatus = checked
+            render()
+        }
+        displayCard.addView(inflater.inflate(R.layout.settings_row_divider, displayCard, false))
+        showFrequencySwitch = switchRow(
+            inflater, displayCard, R.string.jiten_settings_show_frequency,
+        ) { checked ->
+            prefs.jitenShowFrequency = checked
+            render()
+        }
+        column.addView(displayCard)
+
+        // Sync row.
+        val syncCard = newCard(topMarginDp = 12)
+        syncRow = inflater.inflate(R.layout.settings_row_nav, syncCard, false)
+        syncRow.findViewById<TextView>(R.id.tvRowTitle).text =
+            getString(R.string.jiten_settings_sync_now)
+        syncStatus = syncRow.findViewById<TextView>(R.id.tvRowSubtitle).apply { isVisible = true }
+        syncRow.findViewById<ImageView>(R.id.ivRowChevron).imageTintList =
+            ColorStateList.valueOf(themeColor(R.attr.ptTextMuted))
+        syncRow.setOnClickListener { startSync(manual = true) }
+        syncCard.addView(syncRow)
+        column.addView(syncCard)
+
+        // Website link.
+        val linkCard = newCard(topMarginDp = 12)
+        val linkRow = inflater.inflate(R.layout.settings_row_link, linkCard, false)
+        linkRow.findViewById<TextView>(R.id.tvRowTitle).text =
+            getString(R.string.jiten_settings_open_website)
+        linkRow.findViewById<ImageView>(R.id.ivRowIcon).imageTintList =
+            ColorStateList.valueOf(themeColor(R.attr.ptTextMuted))
+        linkRow.setOnClickListener {
+            startActivity(Intent(Intent.ACTION_VIEW, "https://jiten.moe/settings".toUri()))
+        }
+        linkCard.addView(linkRow)
+        column.addView(linkCard)
+    }
+
+    private fun newCard(topMarginDp: Int): PtGroupCard = PtGroupCard(this).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+        ).apply { topMargin = dp(topMarginDp) }
+    }
+
+    private fun switchRow(
+        inflater: LayoutInflater,
+        card: ViewGroup,
+        @StringRes titleRes: Int,
+        onChanged: (Boolean) -> Unit,
+    ): MaterialSwitch {
+        val row = inflater.inflate(R.layout.settings_row_switch, card, false)
+        row.findViewById<TextView>(R.id.tvRowTitle).text = getString(titleRes)
+        val toggle = row.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        toggle.setOnCheckedChangeListener { _, checked ->
+            if (settingSwitches) return@setOnCheckedChangeListener
+            onChanged(checked)
+        }
+        row.setOnClickListener { toggle.toggle() }
+        card.addView(row)
+        return toggle
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+    // ── Render ───────────────────────────────────────────────────────────
+
+    private fun render() {
+        if (!isAlive) return
+        val configured = repo.isConfigured
+        apiKeyInput.hint = getString(
+            if (configured) R.string.jiten_settings_connected
+            else R.string.jiten_settings_api_key_label,
+        )
+        disconnectButton.isVisible = configured
+        val busy = connectInFlight || disconnectInFlight
+        apiKeyInput.isEnabled = !busy
+        connectButton.isEnabled = !busy
+        disconnectButton.isEnabled = configured && !busy
+
+        deckValue.text = prefs.jitenDeckName.ifBlank {
+            getString(R.string.jiten_settings_deck_none)
+        }
+
+        settingSwitches = true
+        showStatusSwitch.isChecked = prefs.jitenShowStatus
+        showFrequencySwitch.isChecked = prefs.jitenShowFrequency
+        settingSwitches = false
+
+        syncStatus.text = when {
+            lastSyncFailed -> getString(R.string.jiten_settings_sync_failed)
+            lastSyncAt > 0L -> getString(R.string.jiten_settings_sync_done, trackedCount)
+            else -> getString(R.string.jiten_settings_sync_never)
+        }
+        syncRow.isEnabled = configured && !syncInFlight
+        syncRow.alpha = if (syncRow.isEnabled) 1f else 0.5f
+    }
+
+    // ── Connect / disconnect ─────────────────────────────────────────────
+
+    private fun connect() {
+        if (connectInFlight || disconnectInFlight) return
+        val input = apiKeyInput.text.toString()
+        connectInFlight = true
+        render()
+        connectJob = lifecycleScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { repo.connect(input) }
+                result.fold(
+                    onSuccess = {
+                        apiKeyInput.setText("")
+                        toast(R.string.jiten_settings_saved_toast)
+                        lastSyncFailed = false
+                        entrySynced = true
+                        if (isAlive) render()
+                        startSync()
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) throw error
+                        toast(connectErrorRes(error))
+                    },
+                )
+            } finally {
+                connectInFlight = false
+                if (isAlive) render()
+            }
+        }
+    }
+
+    private fun connectErrorRes(error: Throwable): Int = when {
+        error is JitenApiException && error.statusCode == 401 ->
+            R.string.jiten_settings_invalid_key
+        error is JitenStorageException -> R.string.jiten_settings_storage_error
+        // Includes JitenAccountChangedException: the page re-enables Connect so
+        // the user can retry against the account as it is now.
+        else -> R.string.jiten_settings_network_error
+    }
+
+    private fun disconnect() {
+        if (disconnectInFlight) return
+        connectJob?.cancel()
+        connectJob = null
+        syncJob?.cancel()
+        syncJob = null
+        disconnectInFlight = true
+        render()
+        disconnectJob = lifecycleScope.launch {
+            try {
+                withContext(Dispatchers.IO) { repo.disconnect() }
+            } finally {
+                syncInFlight = false
+                connectInFlight = false
+                lastSyncFailed = false
+                trackedCount = 0
+                lastSyncAt = 0L
+                apiKeyInput.setText("")
+                disconnectInFlight = false
+                if (isAlive) {
+                    render()
+                    toast(R.string.jiten_settings_disconnected_toast)
+                }
+            }
+        }
+    }
+
+    // ── Deck picker ──────────────────────────────────────────────────────
+
+    private fun pickDeck() {
+        lifecycleScope.launch {
+            val session = repo.session() ?: return@launch
+            val result = withContext(Dispatchers.IO) { repo.studyDecks(session) }
+            val decks = result.fold(
+                onSuccess = { staticJitenDecks(it) },
+                onFailure = { error ->
+                    if (error is CancellationException) throw error
+                    null
+                },
+            )
+            if (decks == null) {
+                toast(R.string.jiten_settings_network_error)
+                return@launch
+            }
+            if (decks.isEmpty()) {
+                toast(R.string.jiten_settings_no_static_decks)
+                return@launch
+            }
+            if (!isAlive) return@launch
+            AlertDialog.Builder(this@JitenSettingsActivity)
+                .setTitle(R.string.jiten_settings_deck_row)
+                .setItems(decks.map { it.name }.toTypedArray()) { _, which ->
+                    selectDeck(session, decks[which])
+                }
+                .show()
+        }
+    }
+
+    private fun selectDeck(session: JitenSession, deck: JitenStudyDeck) {
+        lifecycleScope.launch {
+            val selected = withContext(Dispatchers.IO) { repo.selectDeck(session, deck) }
+            if (!selected) {
+                toast(R.string.jiten_settings_network_error)
+            }
+            if (isAlive) render()
+        }
+    }
+
+    // ── Sync ─────────────────────────────────────────────────────────────
+
+    private fun startSync(manual: Boolean = false) {
+        if (syncInFlight) {
+            if (manual) toast(R.string.jiten_settings_sync_busy)
+            return
+        }
+        syncInFlight = true
+        if (isAlive) render()
+        syncJob = lifecycleScope.launch {
+            try {
+                val session = repo.session() ?: return@launch
+                val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
+                result.onSuccess { lastSyncFailed = false }
+                    .onFailure { if (it !is CancellationException) lastSyncFailed = true }
+                val pair = withContext(Dispatchers.IO) {
+                    repo.trackedCount() to repo.lastSyncAt()
+                }
+                trackedCount = pair.first
+                lastSyncAt = pair.second
+            } finally {
+                syncInFlight = false
+                if (isAlive) render()
+            }
+        }
+    }
+
+    private fun toast(@StringRes res: Int) {
+        Toast.makeText(this, res, Toast.LENGTH_SHORT).show()
+    }
+}

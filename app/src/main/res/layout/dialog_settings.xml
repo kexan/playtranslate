@@ -533,6 +533,9 @@
                         android:id="@+id/rowLearnAnki" />
 
                     <include layout="@layout/settings_row_hub"
+                        android:id="@+id/rowLearnJiten" />
+
+                    <include layout="@layout/settings_row_hub"
                         android:id="@+id/rowLearnYomitan" />
 
                     <include layout="@layout/settings_row_hub"

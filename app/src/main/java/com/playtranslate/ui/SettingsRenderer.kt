@@ -145,6 +145,8 @@ class SettingsRenderer(
         /** Tap on the Anki LANGUAGE LEARNING cell, in every state, and on the audio
          *  row while recording — open [AnkiSettingsActivity]. */
         fun openAnkiSettings()
+        /** Tap on the Jiten LANGUAGE LEARNING cell — open [JitenSettingsActivity]. */
+        fun openJitenSettings()
         fun openLanguageSetup(mode: String)
         /** Tap on the Text-to-speech cell, in every state: open the voice
          *  page for the game language. The page itself says when the device
@@ -1048,6 +1050,15 @@ class SettingsRenderer(
             ),
         )
         bindAnkiCell(state.anki)
+        bindHubCell(
+            root.findViewById(R.id.rowLearnJiten),
+            HubCell(
+                iconRes = R.drawable.ic_dictionary,
+                title = ctx.getString(R.string.settings_cell_jiten),
+                summary = state.jitenSummary,
+                onClick = { callbacks.openJitenSettings() },
+            ),
+        )
         bindHubCell(
             root.findViewById(R.id.rowLearnYomitan),
             HubCell(

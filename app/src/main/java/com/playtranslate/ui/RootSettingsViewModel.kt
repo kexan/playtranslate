@@ -101,6 +101,16 @@ internal fun ttsCellSummary(
     return listOfNotNull(recordingsLoaded, voice).joinToString(" · ").ifEmpty { null }
 }
 
+/** The digest under the root Settings Jiten cell: setup while no API key is
+ *  saved, the deck prompt while a key is saved with no deck, and the deck's
+ *  name once one is chosen. Pure → unit-testable. */
+internal fun jitenSettingsSummary(prefs: Prefs, ctx: Context): String =
+    when {
+        prefs.jitenApiKey.isBlank() -> ctx.getString(R.string.settings_jiten_summary_setup)
+        prefs.jitenDeckName.isBlank() -> ctx.getString(R.string.settings_jiten_summary_no_deck)
+        else -> ctx.getString(R.string.settings_jiten_summary_deck, prefs.jitenDeckName)
+    }
+
 /**
  * Root Settings drill-down state, projected from [Prefs] + live system state.
  *
@@ -161,6 +171,9 @@ class RootSettingsViewModel(app: Application) : AndroidViewModel(app) {
         val appearanceSummary: String,
         val captureSummary: String,
         val anki: AnkiCell,
+        /** Jiten LANGUAGE LEARNING cell digest: connect prompt, deck prompt
+         *  or the chosen deck's name ([jitenSettingsSummary]). */
+        val jitenSummary: String,
         val tts: TtsCell,
         /** Whether an android.db file of recordings is loaded
          *  ([LocalAudioStore.isImported]): the TTS cell's digest says so
@@ -238,6 +251,7 @@ class RootSettingsViewModel(app: Application) : AndroidViewModel(app) {
         val (online, offline) = translationDigests()
         _state.value = _state.value.copy(
             anki = resolveAnkiCell(),
+            jitenSummary = jitenSettingsSummary(prefs, getApplication()),
             translationOnline = online,
             translationOffline = offline,
             captureSummary = captureDigest(),
@@ -277,6 +291,7 @@ class RootSettingsViewModel(app: Application) : AndroidViewModel(app) {
             appearanceSummary = appearanceDigest(),
             captureSummary = captureDigest(),
             anki = resolveAnkiCell(),
+            jitenSummary = jitenSettingsSummary(prefs, getApplication()),
             tts = TtsCell.Loading,
             recordingsLoaded = LocalAudioStore.isImported(getApplication()),
             cloudSummary = cloudDigest(),

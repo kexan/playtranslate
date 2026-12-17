@@ -365,6 +365,11 @@ class SettingsBottomSheet : DialogFragment() {
                 override fun openAnkiSettings() {
                     openAnkiSettingsPage()
                 }
+                override fun openJitenSettings() {
+                    startActivity(
+                        android.content.Intent(requireContext(), JitenSettingsActivity::class.java)
+                    )
+                }
                 override fun onCheckForUpdatesTapped(onFinished: () -> Unit) {
                     this@SettingsBottomSheet.startUpdateCheck(onFinished)
                 }
