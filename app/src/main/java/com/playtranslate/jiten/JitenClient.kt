@@ -9,7 +9,10 @@ import kotlinx.serialization.json.Json
  * JSON client for the Jiten API (`https://api.jiten.moe/api`). Every call
  * carries `X-Api-Key` when the key is non-blank; a non-2xx answer becomes
  * [JitenApiException] with the status code only, never the body (the body
- * can echo the key or account data). Logs nothing.
+ * can echo the key or account data). A 2xx body that does not decode also
+ * becomes a sanitized [JitenApiException] that keeps the status but drops the
+ * original decoding exception and message, which can quote the raw JSON.
+ * Logs nothing.
  *
  * Authoritative per-word known state is read from the authenticated
  * `POST reader/lookup-vocabulary` route; the public `GET .../known-state`
@@ -22,27 +25,25 @@ class JitenClient(
 ) {
 
     suspend fun validate(apiKey: String): JitenKnownAmount =
-        json.decodeFromString(request(apiKey, "GET", "user/vocabulary/known-ids/amount"))
+        query(apiKey, "GET", "user/vocabulary/known-ids/amount")
 
     suspend fun fetchTrackedKeys(apiKey: String): List<JitenKey> =
-        json.decodeFromString(request(apiKey, "GET", "user/vocabulary/known-ids"))
+        query(apiKey, "GET", "user/vocabulary/known-ids")
 
     suspend fun lookupKnownStates(apiKey: String, key: JitenKey): List<Int> {
         val payload = json.encodeToString(
             JitenLookupVocabularyRequest(listOf(listOf(key.wordId, key.readingIndex))),
         )
         val decoded: JitenLookupVocabularyResponse =
-            json.decodeFromString(request(apiKey, "POST", "reader/lookup-vocabulary", payload))
+            query(apiKey, "POST", "reader/lookup-vocabulary", payload)
         return decoded.result.firstOrNull() ?: emptyList()
     }
 
     suspend fun fetchFrequency(apiKey: String, key: JitenKey): JitenFrequency =
-        json.decodeFromString(
-            request(apiKey, "GET", "vocabulary/${key.wordId}/${key.readingIndex}/frequency-ranks"),
-        )
+        query(apiKey, "GET", "vocabulary/${key.wordId}/${key.readingIndex}/frequency-ranks")
 
     suspend fun fetchStudyDecks(apiKey: String): List<JitenStudyDeck> =
-        json.decodeFromString(request(apiKey, "GET", "srs/study-decks"))
+        query(apiKey, "GET", "srs/study-decks")
 
     /** Resolves [word] (with optional [reading] hint) and returns the full
      *  echoed item, whose word/reading the caller validates before reducing
@@ -53,7 +54,7 @@ class JitenClient(
             JitenResolveWordsRequest(pairs = listOf(JitenResolvePair(word, reading ?: ""))),
         )
         val decoded: JitenResolveWordsResponse =
-            json.decodeFromString(request(apiKey, "POST", "user/vocabulary/resolve-words", payload))
+            query(apiKey, "POST", "user/vocabulary/resolve-words", payload)
         return decoded.resolved.firstOrNull { it.wordId > 0 }
     }
 
@@ -72,9 +73,7 @@ class JitenClient(
                 source = source,
             ),
         )
-        return json.decodeFromString(
-            request(apiKey, "POST", "srs/study-decks/$deckId/words", payload),
-        )
+        return query(apiKey, "POST", "srs/study-decks/$deckId/words", payload)
     }
 
     suspend fun setVocabularyState(apiKey: String, key: JitenKey, state: String) {
@@ -89,12 +88,32 @@ class JitenClient(
         method: String,
         path: String,
         body: String? = null,
-    ): String {
+    ): JitenHttpResponse {
         val headers = if (apiKey.isNotBlank()) mapOf("X-Api-Key" to apiKey) else emptyMap()
         val response = transport.request(method, "$baseUrl/$path", headers, body)
         if (response.code !in 200..299) {
             throw JitenApiException(response.code, "Jiten request failed (HTTP ${response.code})")
         }
-        return response.body
+        return response
     }
+
+    /** Sends the request and decodes the 2xx body as [T]; every decode failure
+     *  becomes a [JitenApiException] carrying only the HTTP status, since the
+     *  serializer's message can quote the raw response. */
+    private suspend inline fun <reified T> query(
+        apiKey: String,
+        method: String,
+        path: String,
+        body: String? = null,
+    ): T = decode(request(apiKey, method, path, body))
+
+    private inline fun <reified T> decode(response: JitenHttpResponse): T =
+        try {
+            json.decodeFromString<T>(response.body)
+        } catch (e: Exception) {
+            throw JitenApiException(
+                response.code,
+                "Jiten response could not be decoded (HTTP ${response.code})",
+            )
+        }
 }

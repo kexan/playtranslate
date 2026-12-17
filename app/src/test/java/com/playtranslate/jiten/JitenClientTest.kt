@@ -13,6 +13,7 @@ import okio.Timeout
 import okio.buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -89,6 +90,41 @@ class JitenClientTest {
         assertEquals("ak_new", transport.last.headers["X-Api-Key"])
     }
 
+    @Test fun `malformed response decoding throws sanitized JitenApiException`() = runBlocking {
+        transport.respond(200, """{"secret":"sentinel-secret-value","wordId":"not-a-number"}""")
+        val e = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull()
+        assertTrue("expected JitenApiException, got $e", e is JitenApiException)
+        e as JitenApiException
+        assertEquals(200, e.statusCode)
+        assertFalse(e.message!!.contains("sentinel-secret-value"))
+        assertNull(e.cause)
+    }
+
+    @Test fun `malformed api key header fails sanitized before sending`() = runBlocking {
+        var sent = false
+        val http = PtHttp.clientBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                sent = true
+                chain.proceed(chain.request())
+            }
+            .build()
+        val badKey = "ak_secret\nX-Evil: injected-sentinel"
+        val e = runCatching {
+            OkHttpJitenTransport(http).request(
+                "GET",
+                "https://api.jiten.moe/api/user/vocabulary/known-ids",
+                mapOf("X-Api-Key" to badKey),
+                null,
+            )
+        }.exceptionOrNull()
+        assertTrue("expected IOException, got $e", e is IOException)
+        assertFalse(e!!.message!!.contains("sentinel"))
+        assertNull(e.cause)
+        assertFalse(sent)
+    }
+
     @Test fun `transport body read failure fails promptly instead of hanging`() = runBlocking {
         val truncated = object : ResponseBody() {
             override fun contentType() = "application/json".toMediaType()
@@ -99,7 +135,10 @@ class JitenClientTest {
                 override fun close() {}
             }.buffer()
         }
-        val http = PtHttp.clientBuilder().addInterceptor { chain ->
+        val http = PtHttp.clientBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
             Response.Builder()
                 .request(chain.request())
                 .protocol(okhttp3.Protocol.HTTP_1_1)

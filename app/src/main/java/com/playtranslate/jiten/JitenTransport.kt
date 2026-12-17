@@ -44,34 +44,55 @@ class OkHttpJitenTransport(
         url: String,
         headers: Map<String, String>,
         body: String?,
-    ): JitenHttpResponse = suspendCancellableCoroutine { cont ->
+    ): JitenHttpResponse {
+        val request = buildRequest(method, url, headers, body)
+        return suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    response.use { resp ->
+                        try {
+                            val text = resp.body.string()
+                            if (cont.isActive) cont.resume(JitenHttpResponse(resp.code, text))
+                        } catch (t: Throwable) {
+                            if (cont.isActive) cont.resumeWithException(t)
+                        }
+                    }
+                }
+            })
+        }
+    }
+
+    /** Builds the request before anything is sent. OkHttp's header validation
+     *  exception quotes the rejected value (which may be the API key), so a
+     *  malformed pasted key is replaced with a fixed-message [IOException]
+     *  that carries no cause. */
+    private fun buildRequest(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        body: String?,
+    ): Request {
         val builder = Request.Builder().url(url)
         for ((name, value) in headers) {
-            if (name.isNotBlank() && value.isNotBlank()) builder.header(name, value)
+            if (name.isBlank() || value.isBlank()) continue
+            try {
+                builder.header(name, value)
+            } catch (e: IllegalArgumentException) {
+                throw IOException("invalid Jiten request header")
+            }
         }
         val requestBody = body?.toRequestBody(JSON)
         when (method.uppercase()) {
             "POST" -> builder.post(requestBody ?: ByteArray(0).toRequestBody(JSON))
             else -> builder.get()
         }
-        val call = client.newCall(builder.build())
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
-            }
-
-            override fun onResponse(call: Call, response: Response) {
-                response.use { resp ->
-                    try {
-                        val text = resp.body.string()
-                        if (cont.isActive) cont.resume(JitenHttpResponse(resp.code, text))
-                    } catch (t: Throwable) {
-                        if (cont.isActive) cont.resumeWithException(t)
-                    }
-                }
-            }
-        })
+        return builder.build()
     }
 
     companion object {
