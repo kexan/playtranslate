@@ -89,6 +89,15 @@ class JitenMappingTest {
         assertNull(formatJitenSentence("飲む。", "食べる"))
         assertNull(formatJitenSentence("  ", "食べる"))
         assertEquals("I **eat** now", formatJitenSentence("I eat now", "eat"))
+        assertEquals("**猫** と 猫", formatJitenSentence("**猫** と 猫", "猫"))
+        assertEquals("I **eat** now and eat", formatJitenSentence("I eat now and eat", "eat"))
+    }
+
+    @Test fun `session toString does not expose api key`() {
+        val session = JitenSession(1L, "ak_secret_key", "owner", 42)
+        val text = session.toString()
+        assertFalse(text.contains("ak_secret_key"))
+        assertEquals("JitenSession(generation=1, apiKey=[redacted], owner=owner, deckId=42)", text)
     }
 
     @Test fun `only static decks are selectable`() {

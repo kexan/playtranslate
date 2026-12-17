@@ -23,7 +23,11 @@ data class JitenSession(
     val apiKey: String,
     val owner: String,
     val deckId: Int,
-)
+) {
+    /** Never render the raw API key; logs and diagnostics interpolate this. */
+    override fun toString(): String =
+        "JitenSession(generation=$generation, apiKey=[redacted], owner=$owner, deckId=$deckId)"
+}
 
 @Serializable
 data class JitenKnownAmount(
