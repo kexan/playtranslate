@@ -77,8 +77,8 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
     private lateinit var syncStatus: TextView
 
     override fun onContentCreated(savedInstanceState: Bundle?) {
-        prefs = Prefs(this)
-        repo = JitenRepository.get(this)
+        prefs = prefsOverrideForTest ?: Prefs(this)
+        repo = repositoryOverrideForTest ?: JitenRepository.get(this)
         isAlive = true
         buildContent(findViewById(R.id.jitenSettingsContent))
         render()
@@ -314,20 +314,27 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         connectJob = lifecycleScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { repo.connect(input) }
-                result.fold(
-                    onSuccess = {
-                        apiKeyInput.setText("")
-                        toast(R.string.jiten_settings_saved_toast)
-                        lastSyncFailed = false
-                        entrySynced = true
-                        if (isAlive) render()
-                        startSync()
-                    },
-                    onFailure = { error ->
-                        if (error is CancellationException) throw error
-                        toast(connectErrorRes(error))
-                    },
-                )
+                val error = result.exceptionOrNull()
+                if (error == null) {
+                    apiKeyInput.setText("")
+                    toast(R.string.jiten_settings_saved_toast)
+                    entrySynced = true
+                    // A sync for the previous account may still be in flight;
+                    // cancel it and wait for it to settle before starting one
+                    // for the account just connected, so its account-changed
+                    // failure can't surface as the new account's sync state.
+                    val oldSync = syncJob
+                    if (oldSync != null) {
+                        oldSync.cancel()
+                        oldSync.join()
+                    }
+                    lastSyncFailed = false
+                    if (isAlive) render()
+                    startSync()
+                } else {
+                    error.cancellationOrNull()?.let { throw it }
+                    toast(connectErrorRes(error))
+                }
             } finally {
                 connectInFlight = false
                 if (isAlive) render()
@@ -380,7 +387,7 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             val decks = result.fold(
                 onSuccess = { staticJitenDecks(it) },
                 onFailure = { error ->
-                    if (error is CancellationException) throw error
+                    error.cancellationOrNull()?.let { throw it }
                     null
                 },
             )
@@ -426,7 +433,10 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 val session = repo.session() ?: return@launch
                 val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
                 result.onSuccess { lastSyncFailed = false }
-                    .onFailure { if (it !is CancellationException) lastSyncFailed = true }
+                    .onFailure { error ->
+                        error.cancellationOrNull()?.let { throw it }
+                        lastSyncFailed = true
+                    }
                 val pair = withContext(Dispatchers.IO) {
                     repo.trackedCount() to repo.lastSyncAt()
                 }
@@ -439,7 +449,26 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         }
     }
 
+    /** A cancellation may arrive wrapped in a Result failure (directly or as
+     *  a cause); rethrow it instead of reporting it as a sync/connect error. */
+    private fun Throwable.cancellationOrNull(): CancellationException? {
+        var current: Throwable? = this
+        while (current != null) {
+            if (current is CancellationException) return current
+            current = current.cause
+        }
+        return null
+    }
+
     private fun toast(@StringRes res: Int) {
         Toast.makeText(this, res, Toast.LENGTH_SHORT).show()
+    }
+
+    companion object {
+        /** Test seams: inject the test's reversible-codec prefs and repository
+         *  so a JVM test never touches the real keystore or network. Never set
+         *  in production. */
+        @Volatile internal var prefsOverrideForTest: Prefs? = null
+        @Volatile internal var repositoryOverrideForTest: JitenRepository? = null
     }
 }
