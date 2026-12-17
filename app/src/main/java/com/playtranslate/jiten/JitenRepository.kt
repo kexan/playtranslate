@@ -1,6 +1,7 @@
 package com.playtranslate.jiten
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.playtranslate.Prefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,11 @@ class JitenRepository(
     private val generation = AtomicLong(0)
     private val syncMutex = Mutex()
 
+    /** Test seam: runs when [connect] is about to contend for [stateLock],
+     *  before it suspends waiting for the transition lock. */
+    @VisibleForTesting
+    internal var onConnectLockContended: (() -> Unit)? = null
+
     val isConfigured: Boolean
         get() = prefs.jitenApiKey.isNotBlank()
 
@@ -58,13 +64,13 @@ class JitenRepository(
         if (validated.isFailure) return Result.failure(validated.exceptionOrNull()!!)
 
         return withContext(NonCancellable) {
+            if (stateLock.isLocked) onConnectLockContended?.invoke()
             stateLock.withLock {
                 if (generation.get() != startGen) {
                     return@withLock Result.failure(JitenAccountChangedException())
                 }
                 val previous = prefs.jitenApiKey
-                prefs.jitenApiKey = candidate
-                if (prefs.jitenApiKey != candidate) {
+                if (!prefs.replaceJitenApiKey(candidate)) {
                     return@withLock Result.failure(JitenStorageException())
                 }
                 if (previous != candidate) {
@@ -115,16 +121,14 @@ class JitenRepository(
         }
     }
 
-    suspend fun trackedCount(): Int = withContext(Dispatchers.IO) {
-        val key = prefs.jitenApiKey
-        if (key.isBlank()) return@withContext 0
-        cache.trackedCount(jitenAccountOwner(key))
+    suspend fun trackedCount(): Int = stateLock.withLock {
+        val session = currentSessionLocked() ?: return@withLock 0
+        withContext(Dispatchers.IO) { cache.trackedCount(session.owner) }
     }
 
-    suspend fun lastSyncAt(): Long = withContext(Dispatchers.IO) {
-        val key = prefs.jitenApiKey
-        if (key.isBlank()) return@withContext 0L
-        cache.lastSyncAt(jitenAccountOwner(key))
+    suspend fun lastSyncAt(): Long = stateLock.withLock {
+        val session = currentSessionLocked() ?: return@withLock 0L
+        withContext(Dispatchers.IO) { cache.lastSyncAt(session.owner) }
     }
 
     suspend fun selectDeck(session: JitenSession, deck: JitenStudyDeck): Boolean =
@@ -146,11 +150,10 @@ class JitenRepository(
         val responseResult = runCatchingNonCancellation {
             client.resolveWord(session.apiKey, identity.word, identity.reading)
         }
-        if (responseResult.isFailure) return null
-        val response = responseResult.getOrNull()
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) throw JitenAccountChangedException()
-            val item = response ?: return@withLock null
+            if (responseResult.isFailure) return@withLock null
+            val item = responseResult.getOrNull() ?: return@withLock null
             if (item.wordId != identity.packId ||
                 item.word != identity.word ||
                 item.reading != (identity.reading ?: "")
@@ -311,7 +314,6 @@ class JitenRepository(
         val result = runCatchingNonCancellation {
             client.addDeckWord(session.apiKey, session.deckId, key, sentence, source)
         }
-        if (result.isFailure) return result
         return stateLock.withLock {
             if (!isDeckCurrentLocked(session)) {
                 Result.failure(JitenAccountChangedException())

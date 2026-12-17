@@ -6,6 +6,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.playtranslate.security.SecretCodec
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -82,5 +83,50 @@ class PrefsJitenTest {
 
         assertEquals("ak_secret", broken.jitenApiKey)
         assertEquals("ak_secret", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+    }
+
+    @Test fun `jiten key replacement verifies before publishing and preserves the previous secret on failure`() {
+        val good = Prefs(ctx, TestSecretCodec())
+        good.jitenApiKey = "ak_old"
+        val oldStored = sp().getString("jiten_api_key", null)
+        assertEquals(TestSecretCodec.enc("jiten_api_key", "ak_old"), oldStored)
+
+        // Encryption unavailable: nothing is written.
+        assertFalse(Prefs(ctx, TestSecretCodec(encryptWorks = false)).replaceJitenApiKey("ak_new"))
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+
+        // Encryption works but verification cannot decrypt the new blob.
+        assertFalse(Prefs(ctx, TestSecretCodec(decryptWorks = false)).replaceJitenApiKey("ak_new"))
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+
+        // Old ciphertext still decrypts, but a specific candidate does not.
+        val rejectCandidate = object : SecretCodec {
+            private val delegate = TestSecretCodec()
+            override fun encrypt(context: String, plaintext: String): String? =
+                delegate.encrypt(context, plaintext)
+            override fun decrypt(context: String, stored: String): String? =
+                if (stored == TestSecretCodec.enc(context, "ak_bad")) null
+                else delegate.decrypt(context, stored)
+        }
+        val rejecting = Prefs(ctx, rejectCandidate)
+        assertEquals("ak_old", rejecting.jitenApiKey)
+        assertFalse(rejecting.replaceJitenApiKey("ak_bad"))
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+
+        // A verified candidate publishes and round-trips.
+        assertTrue(rejecting.replaceJitenApiKey("ak_good"))
+        assertEquals(
+            TestSecretCodec.enc("jiten_api_key", "ak_good"),
+            sp().getString("jiten_api_key", null),
+        )
+        assertEquals("ak_good", rejecting.jitenApiKey)
+        assertEquals("ak_good", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+
+        // Clearing through the replacement path also publishes synchronously.
+        assertTrue(rejecting.replaceJitenApiKey(""))
+        assertEquals("", rejecting.jitenApiKey)
     }
 }

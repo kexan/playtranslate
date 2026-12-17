@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.Prefs
 import com.playtranslate.TestSecretCodec
+import com.playtranslate.security.SecretCodec
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
@@ -110,6 +112,50 @@ class JitenRepositoryTest {
         assertEquals("ak_candidate", prefs.jitenApiKey)
         assertNotNull(repo.session())
         assertTrue(repo.isConfigured)
+    }
+
+    @Test
+    fun `connect failed candidate verification preserves the existing account and secret`() = runBlocking {
+        val goodPrefs = Prefs(ctx, TestSecretCodec())
+        goodPrefs.jitenApiKey = "ak_old"
+        goodPrefs.jitenDeckId = 9
+        goodPrefs.jitenDeckName = "Mining"
+        val oldStored = sp().getString("jiten_api_key", null)
+        assertEquals(TestSecretCodec.enc("jiten_api_key", "ak_old"), oldStored)
+
+        val ownerOld = jitenAccountOwner("ak_old")
+        val seedCache = JitenCache(cacheFile)
+        seedCache.bindOwner(ownerOld)
+        seedCache.replaceTracked(ownerOld, listOf(JitenKey(5, 0)), 77)
+
+        // Old ciphertext decrypts, but the candidate cannot be verified.
+        val codec = object : SecretCodec {
+            private val delegate = TestSecretCodec()
+            override fun encrypt(context: String, plaintext: String): String? =
+                delegate.encrypt(context, plaintext)
+            override fun decrypt(context: String, stored: String): String? =
+                if (stored == TestSecretCodec.enc(context, "ak_bad")) null
+                else delegate.decrypt(context, stored)
+        }
+        val badPrefs = Prefs(ctx, codec)
+        val badTransport = RecordingTransport()
+        badTransport.respond(200, """{"mastered":0}""")
+        val badRepo = JitenRepository(
+            badPrefs,
+            JitenClient(badTransport),
+            JitenCache(cacheFile),
+            clock = { now },
+        )
+
+        val result = badRepo.connect("ak_bad")
+        assertTrue(result.exceptionOrNull() is JitenStorageException)
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals("ak_old", goodPrefs.jitenApiKey)
+        assertEquals("ak_old", badRepo.session()!!.apiKey)
+        assertEquals(9, badPrefs.jitenDeckId)
+        assertEquals("Mining", badPrefs.jitenDeckName)
+        assertTrue(JitenCache(cacheFile).isTracked(ownerOld, JitenKey(5, 0)))
+        assertEquals(77L, JitenCache(cacheFile).lastSyncAt(ownerOld))
     }
 
     @Test
@@ -282,6 +328,42 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `addToDeck failed response after account or deck change reports account changed`() = runBlocking {
+        val deck = JitenStudyDeck(7, "Mining", 2)
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val baseSession = repo.session()!!
+        assertTrue(repo.selectDeck(baseSession, deck))
+        val session = repo.session()!!
+
+        // Deck changes while a failing add is in flight.
+        val deckBase = CompletableDeferred<Unit>()
+        val deckGate = SignalingGate(deckBase)
+        transport.respondDelayed(503, """{}""", deckGate)
+        val deckJob = async(Dispatchers.Default) { repo.addToDeck(session, JitenKey(1, 0), null) }
+        withTimeout(5_000) { deckGate.awaited.await() }
+        assertTrue(repo.selectDeck(session, JitenStudyDeck(8, "Other", 2)))
+        deckBase.complete(Unit)
+        val deckResult = withTimeout(5_000) { deckJob.await() }
+        assertTrue(deckResult.exceptionOrNull() is JitenAccountChangedException)
+
+        // Account rotates while a failing add is in flight.
+        val sessionAfterDeck = repo.session()!!
+        val accountBase = CompletableDeferred<Unit>()
+        val accountGate = SignalingGate(accountBase)
+        transport.respondDelayed(503, """{}""", accountGate)
+        transport.respond(200, """{"mastered":0}""")
+        val accountJob = async(Dispatchers.Default) {
+            repo.addToDeck(sessionAfterDeck, JitenKey(1, 0), null)
+        }
+        withTimeout(5_000) { accountGate.awaited.await() }
+        repo.connect("ak_B").getOrThrow()
+        accountBase.complete(Unit)
+        val accountResult = withTimeout(5_000) { accountJob.await() }
+        assertTrue(accountResult.exceptionOrNull() is JitenAccountChangedException)
+    }
+
+    @Test
     fun `resolve validates echoed pair and pack id then caches`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()
@@ -346,6 +428,31 @@ class JitenRepositoryTest {
         assertFalse(repo.isAccountCurrent(sessionA))
         assertNull(JitenCache(cacheFile).resolved(sessionA.owner, JitenCache.resolveKey(identity)))
         assertNull(JitenCache(cacheFile).resolved(sessionB.owner, JitenCache.resolveKey(identity)))
+    }
+
+    @Test
+    fun `resolve failed response after rotation throws account changed`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val sessionA = repo.session()!!
+        val identity = JitenWordIdentity(123, "食べる", "たべる", "食べる")
+
+        val base = CompletableDeferred<Unit>()
+        val gate = SignalingGate(base)
+        transport.respondDelayed(503, """{}""", gate)
+        transport.respond(200, """{"mastered":0}""")
+
+        val job = async(Dispatchers.Default) {
+            runCatching { repo.resolve(sessionA, identity) }
+        }
+        withTimeout(5_000) { gate.awaited.await() }
+
+        repo.connect("ak_B").getOrThrow()
+        base.complete(Unit)
+
+        val thrown = withTimeout(5_000) { job.await() }.exceptionOrNull()
+        assertTrue("expected JitenAccountChangedException, got $thrown", thrown is JitenAccountChangedException)
+        assertNull(JitenCache(cacheFile).resolved(sessionA.owner, JitenCache.resolveKey(identity)))
     }
 
     @Test
@@ -495,6 +602,64 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `restart with another account key reads empty without deleting previous owner cache`() = runBlocking {
+        val identity = JitenWordIdentity(1, "食べる", "たべる", "食べる")
+        val key = JitenKey(1, 0)
+
+        transport.respond(200, """{"mastered":0}""")
+        transport.respond(200, trackedBody(key))
+        transport.respond(200, resolvedBody(1, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(5))
+        transport.respond(200, """{"global":{"rank":42,"percentage":0.12,"amount":7}}""")
+        repo.connect("ak_A").getOrThrow()
+        val sessionA = repo.session()!!
+        val ownerA = sessionA.owner
+        repo.syncKnown(sessionA).getOrThrow()
+        assertEquals(key, repo.resolve(sessionA, identity))
+        assertEquals(listOf(5), repo.status(sessionA, key)!!.states)
+        assertEquals(42, repo.frequency(sessionA, key)!!.global.rank)
+        assertTrue(cacheFile.exists())
+
+        // Simulate a restart where prefs already hold B's key but the cache
+        // file still belongs to A (no normal connect clearing happened).
+        assertTrue(Prefs(ctx, TestSecretCodec()).replaceJitenApiKey("ak_B"))
+        val transport2 = RecordingTransport()
+        transport2.respond(503, """{}""")
+        transport2.respond(503, """{}""")
+        transport2.respond(503, """{}""")
+        val restarted = JitenRepository(
+            Prefs(ctx, TestSecretCodec()),
+            JitenClient(transport2),
+            JitenCache(cacheFile),
+            clock = { now },
+        )
+        val sessionB = restarted.session()!!
+        val ownerB = sessionB.owner
+        assertNotEquals(ownerA, ownerB)
+        assertEquals(0, restarted.trackedCount())
+        assertEquals(0L, restarted.lastSyncAt())
+        val statusB = restarted.status(sessionB, key)!!
+        assertNull(statusB.states)
+        assertFalse(statusB.tracked)
+        assertFalse(statusB.authoritative)
+        assertNull(restarted.resolve(sessionB, identity))
+        assertNull(restarted.frequency(sessionB, key))
+
+        // B's owner-scoped reads never delete or overwrite A's cache file.
+        assertTrue(cacheFile.exists())
+        val preserved = JitenCache(cacheFile)
+        assertTrue(preserved.hasSynced(ownerA))
+        assertEquals(1, preserved.trackedCount(ownerA))
+        assertTrue(preserved.isTracked(ownerA, key))
+        assertEquals(key, preserved.resolved(ownerA, JitenCache.resolveKey(identity)))
+        assertEquals(listOf(5), preserved.states(ownerA, key))
+        assertEquals(42, preserved.storedFrequency(ownerA, key)?.rank)
+        assertFalse(preserved.hasSynced(ownerB))
+        assertNull(preserved.states(ownerB, key))
+        assertNull(preserved.resolved(ownerB, JitenCache.resolveKey(identity)))
+    }
+
+    @Test
     fun `gated stale cache read cannot erase the new account's cache`() = runBlocking {
         val identityA = JitenWordIdentity(1, "食べる", "たべる", "食べる")
         val keyA = JitenKey(1, 0)
@@ -514,6 +679,7 @@ class JitenRepositoryTest {
 
         val paused = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
+        val lockAttempt = CompletableDeferred<Unit>()
         cache.beforeRead = {
             runBlocking {
                 paused.complete(Unit)
@@ -521,28 +687,41 @@ class JitenRepositoryTest {
             }
         }
 
-        val aJob = async(Dispatchers.Default) { repo.resolve(sessionA, identityA) }
-        withTimeout(5_000) { paused.await() }
-        cache.beforeRead = null
+        var aJob: Deferred<JitenKey?>? = null
+        var bJob: Deferred<JitenSession>? = null
+        try {
+            aJob = async(Dispatchers.Default) { repo.resolve(sessionA, identityA) }
+            withTimeout(5_000) { paused.await() }
+            cache.beforeRead = null
+            repo.onConnectLockContended = { lockAttempt.complete(Unit) }
 
-        val validateBase = CompletableDeferred<Unit>()
-        val validateGate = SignalingGate(validateBase)
-        transport.respondDelayed(200, """{"mastered":0}""", validateGate)
-        transport.respond(200, trackedBody(keyB))
-        transport.respond(200, resolvedBody(2, "飲む", "のむ", 0))
-        transport.respond(200, lookupBody(7))
+            val validateBase = CompletableDeferred<Unit>()
+            val validateGate = SignalingGate(validateBase)
+            transport.respondDelayed(200, """{"mastered":0}""", validateGate)
+            transport.respond(200, trackedBody(keyB))
+            transport.respond(200, resolvedBody(2, "飲む", "のむ", 0))
+            transport.respond(200, lookupBody(7))
 
-        val bJob = async(Dispatchers.Default) {
-            repo.connect("ak_B").getOrThrow()
-            val sessionB = repo.session()!!
-            repo.syncKnown(sessionB).getOrThrow()
-            val resolvedB = repo.resolve(sessionB, identityB)!!
-            repo.status(sessionB, resolvedB)
-            sessionB
+            bJob = async(Dispatchers.Default) {
+                repo.connect("ak_B").getOrThrow()
+                val session = repo.session()!!
+                repo.syncKnown(session).getOrThrow()
+                val resolvedB = repo.resolve(session, identityB)!!
+                repo.status(session, resolvedB)
+                session
+            }
+            withTimeout(5_000) { validateGate.awaited.await() }
+            validateBase.complete(Unit)
+            // Drive B to the transition lock while A still holds it.
+            withTimeout(5_000) { lockAttempt.await() }
+            assertFalse(bJob.isCompleted)
+            assertEquals("ak_A", prefs.jitenApiKey)
+            assertTrue(cache.hasSynced(ownerA))
+        } finally {
+            cache.beforeRead = null
+            repo.onConnectLockContended = null
+            release.complete(Unit)
         }
-        withTimeout(5_000) { validateGate.awaited.await() }
-        validateBase.complete(Unit)
-        release.complete(Unit)
 
         val staleResult = withTimeout(5_000) { aJob.await() }
         val sessionB = withTimeout(5_000) { bJob.await() }
