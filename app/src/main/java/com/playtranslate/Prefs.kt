@@ -1032,6 +1032,33 @@ class Prefs internal constructor(
         get() = sp.getString(KEY_DEEPSEEK_MODEL, DEFAULT_DEEPSEEK_MODEL) ?: DEFAULT_DEEPSEEK_MODEL
         set(v) = sp.edit { putString(KEY_DEEPSEEK_MODEL, v) }
 
+    // ── Jiten integration ───────────────────────────────────────────────
+    /** Jiten API key. Encrypted at rest like the other API keys; empty until
+     *  the user connects an account. */
+    var jitenApiKey: String
+        get() = readSecret(KEY_JITEN_API_KEY, "")
+        set(v) = writeSecret(KEY_JITEN_API_KEY, v)
+
+    /** The Jiten study deck selected for saves, or -1 when none is chosen. */
+    var jitenDeckId: Int
+        get() = sp.getInt(KEY_JITEN_DECK_ID, -1)
+        set(v) = sp.edit { putInt(KEY_JITEN_DECK_ID, v) }
+
+    /** Display name of [jitenDeckId]; empty while no deck is selected. */
+    var jitenDeckName: String
+        get() = sp.getString(KEY_JITEN_DECK_NAME, "") ?: ""
+        set(v) = sp.edit { putString(KEY_JITEN_DECK_NAME, v) }
+
+    /** Show Jiten status chips on dictionary entries. Default on. */
+    var jitenShowStatus: Boolean
+        get() = sp.getBoolean(KEY_JITEN_SHOW_STATUS, true)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_SHOW_STATUS, v) }
+
+    /** Show Jiten frequency information on dictionary entries. Default on. */
+    var jitenShowFrequency: Boolean
+        get() = sp.getBoolean(KEY_JITEN_SHOW_FREQUENCY, true)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_SHOW_FREQUENCY, v) }
+
     /** User-controlled toggle for the MNN-backed Qwen 2.5 1.5B (live-mode tier).
      *  Default false — Settings flips this on after a successful download or
      *  when the user enables an already-extracted install. File existence is
@@ -2476,6 +2503,11 @@ class Prefs internal constructor(
         const val KEY_DEEPSEEK_KEY                  = "deepseek_api_key"
         const val KEY_DEEPSEEK_ENABLED              = "deepseek_enabled"
         const val KEY_DEEPSEEK_MODEL                = "deepseek_model"
+        const val KEY_JITEN_API_KEY                 = "jiten_api_key"
+        const val KEY_JITEN_DECK_ID                 = "jiten_deck_id"
+        const val KEY_JITEN_DECK_NAME               = "jiten_deck_name"
+        const val KEY_JITEN_SHOW_STATUS             = "jiten_show_status"
+        const val KEY_JITEN_SHOW_FREQUENCY          = "jiten_show_frequency"
         const val KEY_LLM_SYSTEM_PROMPT             = "llm_system_prompt"
         const val KEY_LLM_TRANSLATION_PROMPT        = "llm_translation_prompt"
         const val KEY_LLM_BATCH_PROMPT              = "llm_batch_prompt"
