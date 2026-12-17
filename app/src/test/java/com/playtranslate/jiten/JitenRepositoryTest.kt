@@ -6,10 +6,14 @@ import com.playtranslate.Prefs
 import com.playtranslate.TestSecretCodec
 import com.playtranslate.security.SecretCodec
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,6 +76,27 @@ class JitenRepositoryTest {
         override suspend fun await(): Unit {
             awaited.complete(Unit)
             delegate.await()
+        }
+    }
+
+    /**
+     * A [Mutex] wrapper for deterministic lock contention tests: [lock]
+     * starts the real acquisition in an undispatched child, so the callback
+     * fires only after the acquisition has actually been entered and (when
+     * contended) the waiter is suspended in the delegate lock.
+     */
+    private class ObservedMutex(
+        private val delegate: Mutex = Mutex(),
+    ) : Mutex by delegate {
+        var onLockAttempt: (() -> Unit)? = null
+        override suspend fun lock(owner: Any?) {
+            coroutineScope {
+                val waiter = launch(start = CoroutineStart.UNDISPATCHED) {
+                    delegate.lock(owner)
+                }
+                onLockAttempt?.invoke()
+                waiter.join()
+            }
         }
     }
 
@@ -665,6 +690,8 @@ class JitenRepositoryTest {
         val keyA = JitenKey(1, 0)
         val identityB = JitenWordIdentity(2, "飲む", "のむ", "飲む")
         val keyB = JitenKey(2, 0)
+        val observedLock = ObservedMutex()
+        repo.stateLock = observedLock
 
         transport.respond(200, """{"mastered":0}""")
         transport.respond(200, trackedBody(keyA))
@@ -693,7 +720,7 @@ class JitenRepositoryTest {
             aJob = async(Dispatchers.Default) { repo.resolve(sessionA, identityA) }
             withTimeout(5_000) { paused.await() }
             cache.beforeRead = null
-            repo.onConnectLockContended = { lockAttempt.complete(Unit) }
+            observedLock.onLockAttempt = { lockAttempt.complete(Unit) }
 
             val validateBase = CompletableDeferred<Unit>()
             val validateGate = SignalingGate(validateBase)
@@ -719,7 +746,7 @@ class JitenRepositoryTest {
             assertTrue(cache.hasSynced(ownerA))
         } finally {
             cache.beforeRead = null
-            repo.onConnectLockContended = null
+            observedLock.onLockAttempt = null
             release.complete(Unit)
         }
 

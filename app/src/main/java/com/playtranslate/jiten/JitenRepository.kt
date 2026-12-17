@@ -37,14 +37,12 @@ class JitenRepository(
     private val cache: JitenCache,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val stateLock = Mutex()
+    /** Test seam: production uses a plain [Mutex]; tests may install an
+     *  observing wrapper to know when a transition lock attempt has begun. */
+    @VisibleForTesting
+    internal var stateLock: Mutex = Mutex()
     private val generation = AtomicLong(0)
     private val syncMutex = Mutex()
-
-    /** Test seam: runs when [connect] is about to contend for [stateLock],
-     *  before it suspends waiting for the transition lock. */
-    @VisibleForTesting
-    internal var onConnectLockContended: (() -> Unit)? = null
 
     val isConfigured: Boolean
         get() = prefs.jitenApiKey.isNotBlank()
@@ -63,8 +61,7 @@ class JitenRepository(
         val validated = runCatchingNonCancellation { client.validate(candidate) }
         if (validated.isFailure) return Result.failure(validated.exceptionOrNull()!!)
 
-        return withContext(NonCancellable) {
-            if (stateLock.isLocked) onConnectLockContended?.invoke()
+        return withContext(NonCancellable + Dispatchers.IO) {
             stateLock.withLock {
                 if (generation.get() != startGen) {
                     return@withLock Result.failure(JitenAccountChangedException())
@@ -85,7 +82,7 @@ class JitenRepository(
     }
 
     suspend fun disconnect() {
-        withContext(NonCancellable) {
+        withContext(NonCancellable + Dispatchers.IO) {
             stateLock.withLock {
                 generation.incrementAndGet()
                 prefs.jitenApiKey = ""
