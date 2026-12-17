@@ -454,6 +454,52 @@ class JitenChipsTest {
     }
 
     @Test
+    fun `unsupported live re-check state leaves no empty status pill and no action`() {
+        configure()
+        prefs.jitenShowFrequency = false
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0))
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            awaitUntil("action pill before click") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+            }
+            val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+            assertEquals(
+                "Jiten: New",
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!.text.toString(),
+            )
+            // The live re-check answers only an unsupported state code, so the
+            // write is refused and the action disappears.
+            transport.respond(200, lookupBody(99))
+            actionPill.performClick()
+            awaitUntil("action and status pills removed after unsupported live state") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
+                    pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null
+            }
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG))
+            assertFalse("empty pill row is hidden", pillRow.isVisible)
+            assertTrue(
+                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
     fun `attach renders display only status without click`() = runBlocking {
         configure()
         prefs.jitenShowFrequency = false

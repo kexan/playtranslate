@@ -249,6 +249,39 @@ class WordDetailJitenSaveTest {
         assertTrue(jitenPill.isEnabled)
     }
 
+    /** A [Mutex] whose first lock acquisition waits for [release]; used to
+     *  hold the save coroutine inside `repo.session()` before it can start. */
+    private class GatedMutex(
+        private val release: CompletableDeferred<Unit>,
+        private val delegate: kotlinx.coroutines.sync.Mutex = kotlinx.coroutines.sync.Mutex(),
+    ) : kotlinx.coroutines.sync.Mutex by delegate {
+        val entered = CompletableDeferred<Unit>()
+        override suspend fun lock(owner: Any?) {
+            entered.complete(Unit)
+            release.await()
+            delegate.lock(owner)
+        }
+    }
+
+    @Test
+    fun `cancelling save while waiting for session restores the pill`() {
+        openWord("食べる")
+        val gate = GatedMutex(CompletableDeferred())
+        repo.stateLock = gate
+
+        jitenPill.performClick()
+        awaitUntil("save coroutine waiting for the session lock") { gate.entered.isCompleted }
+        assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
+        assertEquals("saving hides the pill content", View.INVISIBLE, jitenPill.getChildAt(0).visibility)
+        assertEquals("saving shows the spinner", View.VISIBLE, jitenPill.getChildAt(1).visibility)
+
+        scope.cancel()
+        awaitUntil("cancelled save restored the pill") { jitenPill.isEnabled }
+        assertEquals(View.VISIBLE, jitenPill.getChildAt(0).visibility)
+        assertEquals(View.GONE, jitenPill.getChildAt(1).visibility)
+        assertNull(ShadowToast.getTextOfLatestToast())
+    }
+
     @Test
     fun `current save still shows its success toast and restores the pill`() {
         transport.respond(200, RESOLVED)

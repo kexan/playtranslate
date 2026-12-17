@@ -34,6 +34,7 @@ import com.playtranslate.themeColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -54,16 +55,25 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
     private lateinit var prefs: Prefs
     private lateinit var repo: JitenRepository
 
+    /** Sync feedback tied to the account session that produced it, so a stale
+     *  completion or an external account rotation can never render another
+     *  account's count, timestamp or failure banner. */
+    private data class SyncDisplay(
+        val session: JitenSession,
+        val trackedCount: Int,
+        val lastSyncAt: Long,
+        val failed: Boolean = false,
+    )
+
     private var syncJob: Job? = null
     private var connectJob: Job? = null
     private var disconnectJob: Job? = null
     private var syncInFlight = false
     private var connectInFlight = false
     private var disconnectInFlight = false
-    private var lastSyncFailed = false
     private var entrySynced = false
-    private var trackedCount = 0
-    private var lastSyncAt = 0L
+    private var currentSession: JitenSession? = null
+    private var syncDisplay: SyncDisplay? = null
     private var isAlive = false
     private var settingSwitches = false
 
@@ -88,18 +98,29 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         super.onResume()
         if (!isAlive) return
         lifecycleScope.launch {
-            val session = repo.session()
+            val session = refreshCurrentSession()
             val stats = if (session != null) {
                 withContext(Dispatchers.IO) { repo.syncStats(session) }
             } else null
             if (!isAlive) return@launch
-            if (session != null) {
-                if (stats == null || !repo.isAccountCurrent(session)) return@launch
-                trackedCount = stats.trackedCount
-                lastSyncAt = stats.lastSyncAt
+            val latest = repo.session()
+            currentSession = latest
+            if (!session.sameAccountAs(latest)) {
+                syncDisplay = null
+            } else if (session != null) {
+                if (stats != null) {
+                    val previousFailed = syncDisplay
+                        ?.takeIf { it.session.sameAccountAs(session) }
+                        ?.failed == true
+                    syncDisplay = SyncDisplay(
+                        session = session,
+                        trackedCount = stats.trackedCount,
+                        lastSyncAt = stats.lastSyncAt,
+                        failed = previousFailed,
+                    )
+                }
             } else {
-                trackedCount = 0
-                lastSyncAt = 0L
+                syncDisplay = null
             }
             render()
         }
@@ -283,6 +304,25 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
 
     // ── Render ───────────────────────────────────────────────────────────
 
+    private fun JitenSession?.sameAccountAs(other: JitenSession?): Boolean {
+        if (this == null || other == null) return false
+        return generation == other.generation &&
+            apiKey == other.apiKey &&
+            owner == other.owner
+    }
+
+    /** Refresh the activity's current session and drop sync feedback owned by
+     *  a different account before the next render. */
+    private suspend fun refreshCurrentSession(): JitenSession? {
+        val session = repo.session()
+        currentSession = session
+        val display = syncDisplay
+        if (display != null && !display.session.sameAccountAs(session)) {
+            syncDisplay = null
+        }
+        return session
+    }
+
     private fun render() {
         if (!isAlive) return
         val configured = repo.isConfigured
@@ -305,12 +345,15 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         showFrequencySwitch.isChecked = prefs.jitenShowFrequency
         settingSwitches = false
 
+        val display = syncDisplay?.takeIf { it.session.sameAccountAs(currentSession) }
+        if (syncDisplay != null && display == null) syncDisplay = null
         syncStatus.text = when {
-            lastSyncFailed -> getString(R.string.jiten_settings_sync_failed)
-            lastSyncAt > 0L -> getString(
+            display == null -> getString(R.string.jiten_settings_sync_never)
+            display.failed -> getString(R.string.jiten_settings_sync_failed)
+            display.lastSyncAt > 0L -> getString(
                 R.string.jiten_settings_sync_done,
-                trackedCount,
-                formatJitenSyncTime(this, lastSyncAt),
+                display.trackedCount,
+                formatJitenSyncTime(this, display.lastSyncAt),
             )
             else -> getString(R.string.jiten_settings_sync_never)
         }
@@ -342,7 +385,8 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                         oldSync.cancel()
                         oldSync.join()
                     }
-                    lastSyncFailed = false
+                    syncDisplay = null
+                    currentSession = repo.session()
                     if (isAlive) render()
                     startSync()
                 } else {
@@ -385,9 +429,8 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 } else {
                     syncInFlight = false
                     connectInFlight = false
-                    lastSyncFailed = false
-                    trackedCount = 0
-                    lastSyncAt = 0L
+                    syncDisplay = null
+                    currentSession = null
                     apiKeyInput.setText("")
                     if (isAlive) toast(R.string.jiten_settings_disconnected_toast)
                 }
@@ -454,18 +497,38 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         syncJob = lifecycleScope.launch {
             try {
                 val session = repo.session() ?: return@launch
+                currentSession = session
                 val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
                 result.onFailure { error -> error.cancellationOrNull()?.let { throw it } }
                 if (!isAlive || !repo.isAccountCurrent(session)) return@launch
                 val stats = withContext(Dispatchers.IO) { repo.syncStats(session) }
                     ?: return@launch
                 if (!isAlive || !repo.isAccountCurrent(session)) return@launch
-                result.onSuccess { lastSyncFailed = false }
-                    .onFailure { lastSyncFailed = true }
-                trackedCount = stats.trackedCount
-                lastSyncAt = stats.lastSyncAt
+                val latest = repo.session()
+                currentSession = latest
+                if (!session.sameAccountAs(latest)) {
+                    syncDisplay = null
+                    return@launch
+                }
+                syncDisplay = SyncDisplay(
+                    session = session,
+                    trackedCount = stats.trackedCount,
+                    lastSyncAt = stats.lastSyncAt,
+                    failed = result.isFailure,
+                )
             } finally {
                 syncInFlight = false
+                // Even a stale or cancelled completion must reconcile the
+                // session before rendering, so it can never paint the old
+                // account's stats/failure over the current account.
+                withContext(NonCancellable) {
+                    val latest = repo.session()
+                    currentSession = latest
+                    val display = syncDisplay
+                    if (display != null && !display.session.sameAccountAs(latest)) {
+                        syncDisplay = null
+                    }
+                }
                 if (isAlive) render()
             }
         }

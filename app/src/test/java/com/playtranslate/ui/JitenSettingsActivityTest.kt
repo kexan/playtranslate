@@ -279,6 +279,74 @@ class JitenSettingsActivityTest {
     }
 
     @Test
+    fun `stale sync completion after external account change clears prior account display and failure`() {
+        prefs.jitenApiKey = "ak_A"
+        // Seed account A's cache with a completed sync so the screen has a
+        // count/time display before a later sync fails and another is gated.
+        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        runBlocking { repo.syncKnown(repo.session()!!).getOrThrow() }
+        val seeded = runBlocking { repo.syncStats(repo.session()!!)!! }
+        transport.calls.clear()
+
+        val syncBase = CompletableDeferred<Unit>()
+        val syncGate = SignalingGate(syncBase)
+        // Entry sync fails immediately (seeding A's failure banner while the
+        // cached count/time remains); the manual sync is held open behind the
+        // gate, then the account rotates externally before it completes.
+        transport.respond(503, """{}""")
+        transport.respondDelayed(503, """{}""", syncGate)
+        transport.respond(200, """{"mastered":0}""")
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
+        val failedText = ctx.getString(R.string.jiten_settings_sync_failed)
+        await("account A failure banner shown") {
+            transport.calls.size == 1 &&
+                allViews(root).filterIsInstance<TextView>().any { it.text.toString() == failedText } &&
+                syncRow.isEnabled
+        }
+
+        syncRow.performClick()
+        await("second account A sync in flight") { syncGate.awaited.isCompleted }
+        assertEquals(2, transport.calls.size)
+        assertFalse("sync row disabled while in flight", syncRow.isEnabled)
+        assertTrue(
+            "account A's failure banner is on screen before rotation",
+            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == failedText },
+        )
+
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        idle()
+        syncBase.complete(Unit)
+        await("stale sync completion reconciled the sync row") { syncRow.isEnabled }
+        repeat(10) {
+            Thread.sleep(10)
+            idle()
+        }
+
+        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertEquals("ak_B", prefs.jitenApiKey)
+        assertFalse(
+            "stale account's failure banner must not show under the new account",
+            texts.any { it == failedText },
+        )
+        val seededDone = ctx.getString(
+            R.string.jiten_settings_sync_done,
+            seeded.trackedCount,
+            formatJitenSyncTime(ctx, seeded.lastSyncAt),
+        )
+        assertFalse(
+            "stale account's count/time must not show under the new account",
+            texts.any { it == seededDone },
+        )
+        assertTrue(
+            "new account shows its own never-synced state",
+            texts.any { it == ctx.getString(R.string.jiten_settings_sync_never) },
+        )
+    }
+
+    @Test
     fun `failed disconnect surfaces storage error and keeps the account connected`() {
         prefs.jitenApiKey = "ak_A"
         prefs.jitenDeckId = 9

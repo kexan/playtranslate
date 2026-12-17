@@ -174,4 +174,38 @@ class PrefsJitenTest {
         assertTrue(prefs.replaceJitenAccount("", -1, ""))
         assertEquals("", Prefs(ctx, TestSecretCodec()).jitenApiKey)
     }
+
+    @Test fun `failed commit after editor changes memory still restores previous account and deck`() {
+        val prefs = Prefs(ctx, TestSecretCodec())
+        prefs.jitenApiKey = "ak_old"
+        prefs.jitenDeckId = 7
+        prefs.jitenDeckName = "Mining"
+        val oldStored = sp().getString("jiten_api_key", null)
+
+        var mutated = false
+        prefs.jitenCommitForTest = { editor ->
+            // Apply the staged candidate values to memory first, so the
+            // rollback path is exercised against actually-changed values.
+            editor.apply()
+            mutated = sp().getString("jiten_api_key", null) != oldStored
+            false
+        }
+        try {
+            assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New"))
+        } finally {
+            prefs.jitenCommitForTest = null
+        }
+
+        assertTrue("test seam must have applied the candidate values", mutated)
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals(7, sp().getInt("jiten_deck_id", -1))
+        assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+        assertEquals("ak_old", prefs.jitenApiKey)
+        assertEquals(7, prefs.jitenDeckId)
+        assertEquals("Mining", prefs.jitenDeckName)
+        val reopened = Prefs(ctx, TestSecretCodec())
+        assertEquals("ak_old", reopened.jitenApiKey)
+        assertEquals(7, reopened.jitenDeckId)
+        assertEquals("Mining", reopened.jitenDeckName)
+    }
 }

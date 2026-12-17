@@ -143,7 +143,14 @@ object JitenWordDetail {
                     fun applyStatus(kinds: List<JitenStatusKind>, action: JitenStatusAction) {
                         statusKinds = kinds
                         statusAction = action
-                        statusPill.text = jitenStatusText(ctx, kinds).orEmpty()
+                        val statusLabel = jitenStatusText(ctx, kinds)
+                        if (statusLabel == null) {
+                            // Unknown-only state codes leave no label to show;
+                            // remove the pill rather than leaving an empty chip.
+                            badgeRow.removeView(statusPill)
+                        } else {
+                            statusPill.text = statusLabel
+                        }
                         statusPill.setOnClickListener(null)
                         statusPill.isClickable = false
                         statusPill.isFocusable = false
@@ -219,6 +226,7 @@ object JitenWordDetail {
                                 actionAttached = false
                             }
                         }
+                        badgeRow.isVisible = badgeRow.isNotEmpty()
                     }
 
                     applyStatus(statusKinds, statusAction)

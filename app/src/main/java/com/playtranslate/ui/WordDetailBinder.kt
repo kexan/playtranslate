@@ -820,29 +820,27 @@ class WordDetailBinder(
                 val jitenPill = JitenSavePill(btnAddJiten)
                 btnAddJiten.setOnClickListener {
                     if (!btnAddJiten.isEnabled) return@setOnClickListener
-                    jitenPill.setLoading(true)
                     val appCtx = ctx.applicationContext
                     scope.launch {
-                        val repo = jitenRepositoryOverride ?: JitenRepository.get(appCtx)
-                        val session = repo.session()
-                        if (session == null) {
-                            withContext(Dispatchers.Main) { jitenPill.setLoading(false) }
-                            return@launch
-                        }
-                        val saved = try {
-                            saveWordToJiten(repo, session, identity, ankiSentence().original)
+                        try {
+                            jitenPill.setLoading(true)
+                            val repo = jitenRepositoryOverride ?: JitenRepository.get(appCtx)
+                            val session = repo.session() ?: return@launch
+                            val saved = saveWordToJiten(
+                                repo, session, identity, ankiSentence().original,
+                            )
+                            withContext(Dispatchers.Main) {
+                                if (ui.isAlive && repo.isDeckCurrent(session)) {
+                                    Toast.makeText(
+                                        ctx,
+                                        jitenSaveOutcomeRes(saved),
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            }
                         } finally {
                             withContext(NonCancellable + Dispatchers.Main) {
                                 jitenPill.setLoading(false)
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            if (ui.isAlive && repo.isDeckCurrent(session)) {
-                                Toast.makeText(
-                                    ctx,
-                                    jitenSaveOutcomeRes(saved),
-                                    Toast.LENGTH_SHORT,
-                                ).show()
                             }
                         }
                     }
