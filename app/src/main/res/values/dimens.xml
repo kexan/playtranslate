@@ -19,6 +19,11 @@
          The word page, the results page and the capture sheet all leave it. -->
     <dimen name="pt_anki_pill_clearance">64dp</dimen>
 
+    <!-- The room both floating word-page pills need: the Anki pill's 16dp
+         margin + 40dp height and the Jiten pill above it at 68dp offset, plus
+         a gap above the upper pill. -->
+    <dimen name="pt_two_pills_clearance">124dp</dimen>
+
     <!-- Offline backend row header touch-target floor (= MaterialSwitch's 48dp
          height) so every enabled row is the same height. Collapsed to 0 by
          SettingsRenderer when the row is in its inert "disabled" state, which

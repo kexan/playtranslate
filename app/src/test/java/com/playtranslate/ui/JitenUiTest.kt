@@ -3,6 +3,7 @@ package com.playtranslate.ui
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.R
+import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenStatusAction
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenStatusUpdate
@@ -97,5 +98,54 @@ class JitenUiTest {
             jitenStatusText(ctx, listOf(JitenStatusKind.MASTERED, JitenStatusKind.SUSPENDED)),
         )
         assertNull(jitenStatusText(ctx, emptyList()))
+    }
+
+    @Test
+    fun `save outcome resources follow added precedence and failure mappings`() {
+        assertEquals(
+            R.string.jiten_saved_word_with_sentence,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(true, false, false)),
+        )
+        assertEquals(
+            R.string.jiten_saved_sentence_skipped,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(null, true, false)),
+        )
+        assertEquals(
+            R.string.jiten_saved_sentence_limit,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(false, false, true)),
+        )
+        assertEquals(
+            R.string.jiten_saved_sentence_not_stored,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(false, false, false)),
+        )
+        assertEquals(
+            R.string.jiten_saved_word,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(null, false, false)),
+        )
+        // Precedence: skipped beats limit and stored; limit beats stored.
+        assertEquals(
+            R.string.jiten_saved_sentence_skipped,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(true, true, true)),
+        )
+        assertEquals(
+            R.string.jiten_saved_sentence_limit,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Added(true, false, true)),
+        )
+        assertEquals(
+            R.string.jiten_save_no_deck,
+            jitenSaveOutcomeRes(JitenSaveOutcome.NoDeck),
+        )
+        assertEquals(
+            R.string.jiten_save_deck_missing,
+            jitenSaveOutcomeRes(JitenSaveOutcome.DeckMissing),
+        )
+        assertEquals(
+            R.string.jiten_save_word_not_found,
+            jitenSaveOutcomeRes(JitenSaveOutcome.WordNotResolved),
+        )
+        assertEquals(
+            R.string.jiten_save_failed,
+            jitenSaveOutcomeRes(JitenSaveOutcome.Failed()),
+        )
     }
 }

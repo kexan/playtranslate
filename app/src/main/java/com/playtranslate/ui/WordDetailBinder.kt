@@ -36,8 +36,10 @@ import com.playtranslate.ask.explanation
 import com.playtranslate.audio.AudioRequest
 import com.playtranslate.audio.PlayOutcome
 import com.playtranslate.audio.PronunciationPlayer
+import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.jiten.saveWordToJiten
 import com.playtranslate.language.DefinitionResolver
 import com.playtranslate.language.DefinitionResult
 import com.playtranslate.language.InflectedForm
@@ -589,6 +591,7 @@ class WordDetailBinder(
         // FrameLayout so PillAnkiButton can overlay a centered spinner
         // during one-tap sends.
         val btnAddAnki = root.findViewById<FrameLayout>(R.id.btnWordAddToAnki)
+        val btnAddJiten = root.findViewById<FrameLayout>(R.id.btnWordAddToJiten)
         val tvHeadword = root.findViewById<TextView>(R.id.tvDetailHeadword)
         // The detailContent paddingTop math below reserves the toolbar's
         // 56dp slot so the headword overlay can shrink into it on scroll.
@@ -795,6 +798,46 @@ class WordDetailBinder(
                     oneTapWordFromDetail(pill, word, lookupForm, primary, entries, screenshotPath, defResult)
                 },
             )
+
+            val identity = pageJitenIdentity
+            val showJiten = showJitenWordAction(
+                prefs.jitenApiKey.isNotBlank(),
+                prefs.jitenDeckId,
+                sourceLangId,
+            ) && identity != null
+            if (showJiten) {
+                btnAddJiten.isVisible = true
+                content.setPadding(
+                    content.paddingLeft,
+                    content.paddingTop,
+                    content.paddingRight,
+                    ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance),
+                )
+                btnAddJiten.setOnClickListener {
+                    if (!btnAddJiten.isEnabled) return@setOnClickListener
+                    btnAddJiten.isEnabled = false
+                    val appCtx = ctx.applicationContext
+                    scope.launch {
+                        val repo = JitenRepository.get(appCtx)
+                        val session = repo.session()
+                        if (session == null) {
+                            withContext(Dispatchers.Main) { btnAddJiten.isEnabled = true }
+                            return@launch
+                        }
+                        val outcome = saveWordToJiten(repo, session, identity, ankiSentence().original)
+                        withContext(Dispatchers.Main) {
+                            if (ui.isAlive) {
+                                Toast.makeText(
+                                    ctx,
+                                    jitenSaveOutcomeRes(outcome),
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            }
+                            btnAddJiten.isEnabled = true
+                        }
+                    }
+                }
+            }
 
             // The Words and Other matches rows can machine-translate, so they
             // load after the Anki button is bound, into the host buildContent

@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The floating Jiten save pill at the word page's bottom end. The host
+     include supplies its size and position; the inner LinearLayout is the
+     icon and the label. A page with both pills leaves
+     @dimen/pt_two_pills_clearance at the end of its content. Shown once the
+     page has a Jiten identity and a configured account and deck. -->
+<FrameLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/btnJitenPill"
+    android:minHeight="40dp"
+    android:background="@drawable/bg_jiten_pill"
+    android:paddingStart="12dp"
+    android:paddingEnd="16dp"
+    android:elevation="6dp"
+    android:alpha="0.85"
+    android:clickable="true"
+    android:focusable="true"
+    android:contentDescription="@string/cd_add_to_jiten"
+    android:visibility="gone">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:src="@drawable/ic_card_stack_add"
+            app:tint="?attr/ptAccentOn"
+            android:contentDescription="@null"
+            android:scaleType="centerInside" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/jiten_save_pill_label"
+            android:textColor="?attr/ptAccentOn"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginStart="2dp" />
+
+    </LinearLayout>
+
+</FrameLayout>

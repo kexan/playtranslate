@@ -74,6 +74,16 @@
         layout="@layout/anki_pill"
         android:id="@+id/btnWordAddToAnki" />
 
+    <!-- The floating Jiten save pill, above the Anki pill when both show. -->
+    <include
+        layout="@layout/jiten_pill"
+        android:id="@+id/btnWordAddToJiten"
+        android:layout_width="wrap_content"
+        android:layout_height="40dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="16dp"
+        android:layout_marginBottom="68dp" />
+
     <!-- Headword overlay. Lives ABOVE the toolbar in z-order so the
          in-place scale-down can render inside the toolbar slot. The
          label starts aligned to the top of the page (occupying the

@@ -4866,6 +4866,19 @@
     <string name="jiten_status_update_failed">Couldn\'t update Jiten status</string>
     <string name="jiten_frequency_chip">Jiten #<xliff:g id="rank" example="42">%1$d</xliff:g></string>
 
+    <!-- Jiten word-detail save pill and save result toasts. -->
+    <string name="jiten_save_pill_label">Save to Jiten</string>
+    <string name="cd_add_to_jiten">Save to Jiten</string>
+    <string name="jiten_saved_word">Saved to Jiten</string>
+    <string name="jiten_saved_word_with_sentence">Saved to Jiten with sentence</string>
+    <string name="jiten_saved_sentence_skipped">Saved to Jiten (sentence skipped)</string>
+    <string name="jiten_saved_sentence_limit">Saved to Jiten (sentence limit reached)</string>
+    <string name="jiten_saved_sentence_not_stored">Saved to Jiten (sentence not saved)</string>
+    <string name="jiten_save_no_deck">Choose a Jiten study deck in Settings first</string>
+    <string name="jiten_save_deck_missing">That Jiten study deck wasn\'t found; choose another in Settings</string>
+    <string name="jiten_save_word_not_found">This word wasn\'t found in Jiten</string>
+    <string name="jiten_save_failed">Couldn\'t save to Jiten</string>
+
     <!-- ═══════════════════════════════════════════════════════════════
          SETTINGS — Text-to-Speech section
          ═══════════════════════════════════════════════════════════════ -->

@@ -3,6 +3,7 @@ package com.playtranslate.ui
 import android.content.Context
 import androidx.annotation.StringRes
 import com.playtranslate.R
+import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenStatusAction
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenStatusUpdate
@@ -57,3 +58,18 @@ fun showJitenWordAction(
     deckId: Int,
     sourceLangId: SourceLangId,
 ): Boolean = configured && deckId >= 0 && sourceLangId == SourceLangId.JA
+
+@StringRes
+fun jitenSaveOutcomeRes(outcome: JitenSaveOutcome): Int = when (outcome) {
+    is JitenSaveOutcome.Added -> when {
+        outcome.sentenceSkipped -> R.string.jiten_saved_sentence_skipped
+        outcome.sentenceLimitReached -> R.string.jiten_saved_sentence_limit
+        outcome.sentenceStored == true -> R.string.jiten_saved_word_with_sentence
+        outcome.sentenceStored == false -> R.string.jiten_saved_sentence_not_stored
+        else -> R.string.jiten_saved_word
+    }
+    JitenSaveOutcome.NoDeck -> R.string.jiten_save_no_deck
+    JitenSaveOutcome.DeckMissing -> R.string.jiten_save_deck_missing
+    JitenSaveOutcome.WordNotResolved -> R.string.jiten_save_word_not_found
+    is JitenSaveOutcome.Failed -> R.string.jiten_save_failed
+}
