@@ -16,6 +16,15 @@ data class JitenStatusSnapshot(
     val authoritative: Boolean,
 )
 
+/** Outcome of a Jiten status action. [applied] is true once the set-state
+ *  request succeeded; [states] is the re-read live state (null when the
+ *  read-back failed) or the live state that made the action a no-op. */
+data class JitenStatusUpdate(
+    val applied: Boolean,
+    val states: List<Int>?,
+    val tracked: Boolean,
+)
+
 /** One signed-in Jiten session. [generation] invalidates caches and
  *  in-flight reads when the account changes. */
 data class JitenSession(
