@@ -34,7 +34,7 @@ class JitenCache(
 ) {
     @Serializable
     private data class JitenCacheFile(
-        val version: Int = 1,
+        val version: Int,
         val owner: String = "",
         val tracked: List<JitenKey> = emptyList(),
         val resolved: Map<String, JitenKey> = emptyMap(),
@@ -50,7 +50,8 @@ class JitenCache(
 
     private val lock = Any()
     private var loaded = false
-    private var owner = ""
+    /** The bound account, or null while unbound (also after [clear]). */
+    private var boundOwner: String? = null
     private var trackedSet: LinkedHashSet<JitenKey> = LinkedHashSet()
     private var resolvedMap: MutableMap<String, JitenKey> = HashMap()
     private var statesMap: MutableMap<JitenKey, List<Int>> = HashMap()
@@ -65,11 +66,12 @@ class JitenCache(
      * left intact).
      */
     fun bindOwner(owner: String) {
+        val newOwner = owner.takeIf { it.isNotEmpty() }
         synchronized(lock) {
             ensureLoadedLocked()
-            if (this.owner == owner) return
+            if (boundOwner == newOwner) return
             resetLocked()
-            this.owner = owner
+            boundOwner = newOwner
             deleteFileBestEffort()
         }
     }
@@ -155,21 +157,21 @@ class JitenCache(
         beforeRead?.invoke()
         return synchronized(lock) {
             ensureLoadedLocked()
-            if (this.owner != owner) fallback else block()
+            if (owner.isEmpty() || boundOwner != owner) fallback else block()
         }
     }
 
     private fun withWrite(owner: String, block: () -> Unit) {
         synchronized(lock) {
             ensureLoadedLocked()
-            if (this.owner != owner) return
+            if (owner.isEmpty() || boundOwner != owner) return
             block()
             persistLocked()
         }
     }
 
     private fun resetLocked() {
-        owner = ""
+        boundOwner = null
         trackedSet = LinkedHashSet()
         resolvedMap = HashMap()
         statesMap = HashMap()
@@ -183,7 +185,7 @@ class JitenCache(
         resetLocked()
         val dto = loadFileLocked() ?: return
         if (dto.version != 1) return
-        owner = dto.owner
+        boundOwner = dto.owner.takeIf { it.isNotEmpty() }
         trackedSet = LinkedHashSet(dto.tracked)
         resolvedMap = dto.resolved.toMutableMap()
         for ((token, values) in dto.states) {
@@ -213,7 +215,7 @@ class JitenCache(
         try {
             val dto = JitenCacheFile(
                 version = 1,
-                owner = owner,
+                owner = boundOwner.orEmpty(),
                 tracked = trackedSet.toList(),
                 resolved = resolvedMap.toMap(),
                 states = statesMap.entries.associate { (key, values) -> keyToken(key) to values },
@@ -227,9 +229,10 @@ class JitenCache(
             val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
             try {
                 tmp.writeText(text)
-                if (!tmp.renameTo(target)) {
-                    tmp.copyTo(target, overwrite = true)
-                }
+                // Rename is atomic on the same filesystem. If it fails, keep
+                // the last good target untouched rather than clobbering it
+                // with a non-atomic copy; the new state stays in memory.
+                tmp.renameTo(target)
             } finally {
                 if (tmp.exists()) tmp.delete()
             }

@@ -89,4 +89,60 @@ class JitenCacheTest {
         assertFalse(again.hasSynced(owner))
         assertFalse(JitenCache(file).hasSynced(owner))
     }
+
+    @Test fun `writes are ignored before bind after clear and for another owner`() {
+        val cache = JitenCache(file)
+        // Unbound cache: empty owner does not count as a match.
+        cache.replaceTracked("", listOf(JitenKey(1, 0)), 5)
+        cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 5)
+        assertFalse(cache.hasSynced(""))
+        assertFalse(cache.hasSynced(owner))
+        assertFalse(file.exists())
+
+        cache.bindOwner(owner)
+        cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 10)
+        assertTrue(cache.hasSynced(owner))
+        assertTrue(file.exists())
+
+        // Wrong owner cannot mutate the bound account's state or file.
+        cache.replaceTracked("ownerB", listOf(JitenKey(2, 0)), 20)
+        assertTrue(cache.isTracked(owner, JitenKey(1, 0)))
+        assertFalse(cache.isTracked(owner, JitenKey(2, 0)))
+        assertEquals(10L, cache.lastSyncAt(owner))
+
+        cache.clear()
+        // After clear the cache is unbound: an old owner cannot write either.
+        cache.replaceTracked(owner, listOf(JitenKey(3, 0)), 30)
+        assertFalse(cache.hasSynced(owner))
+        assertFalse(cache.isTracked(owner, JitenKey(3, 0)))
+        assertFalse(file.exists())
+    }
+
+    @Test fun `persisted file records version and an unversioned file reads as empty`() {
+        val cache = JitenCache(file)
+        cache.bindOwner(owner)
+        cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 7)
+
+        assertTrue(file.readText().contains("\"version\":1"))
+
+        file.writeText(
+            """{"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],"lastSyncAt":7}""",
+        )
+        val unversioned = JitenCache(file)
+        assertFalse(unversioned.hasSynced(owner))
+        assertFalse(unversioned.isTracked(owner, JitenKey(1, 0)))
+    }
+
+    @Test fun `persist failure keeps state in memory and does not throw`() {
+        val blocker = File(dir, "blocker").apply { writeText("x") }
+        val badFile = File(blocker, "cache.json")
+        val cache = JitenCache(badFile)
+        cache.bindOwner(owner)
+
+        cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 5)
+
+        assertTrue(cache.hasSynced(owner))
+        assertTrue(cache.isTracked(owner, JitenKey(1, 0)))
+        assertFalse(badFile.exists())
+    }
 }
