@@ -29,6 +29,13 @@ fun jitenStatusText(ctx: Context, kinds: List<JitenStatusKind>): String? {
     return ctx.getString(R.string.jiten_status_prefix, joined)
 }
 
+/** Localized date+time label for the last successful known-words sync. */
+fun formatJitenSyncTime(ctx: Context, atMs: Long): String {
+    val locale = ctx.resources.configuration.locales[0] ?: java.util.Locale.getDefault()
+    val pattern = android.text.format.DateFormat.getBestDateTimePattern(locale, "MMMdHm")
+    return java.text.SimpleDateFormat(pattern, locale).format(java.util.Date(atMs))
+}
+
 @StringRes
 fun jitenStatusActionRes(action: JitenStatusAction): Int = when (action) {
     JitenStatusAction.MASTER -> R.string.jiten_status_action_master

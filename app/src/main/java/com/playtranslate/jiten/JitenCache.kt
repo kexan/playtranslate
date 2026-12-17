@@ -92,6 +92,12 @@ class JitenCache(
     fun lastSyncAt(owner: String): Long =
         withRead(owner, 0L) { lastSyncAt }
 
+    /** Tracked count and last-sync time under one cache lock. */
+    fun syncStats(owner: String): JitenSyncStats =
+        withRead(owner, JitenSyncStats(0, 0L)) {
+            JitenSyncStats(trackedSet.size, lastSyncAt)
+        }
+
     fun trackedKeys(owner: String): Set<JitenKey> =
         withRead(owner, emptySet<JitenKey>()) { trackedSet.toSet() }
 

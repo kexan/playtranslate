@@ -34,9 +34,18 @@ class JitenClient(
         val payload = json.encodeToString(
             JitenLookupVocabularyRequest(listOf(listOf(key.wordId, key.readingIndex))),
         )
-        val decoded: JitenLookupVocabularyResponse =
-            query(apiKey, "POST", "reader/lookup-vocabulary", payload)
-        return decoded.result.firstOrNull() ?: emptyList()
+        val response = request(apiKey, "POST", "reader/lookup-vocabulary", payload)
+        val decoded: JitenLookupVocabularyResponse = decode(response)
+        // Exactly one row answers the one requested word. A missing/extra row
+        // is an incomplete or misaligned response, never an authoritative
+        // empty state; the inner row may still be a valid empty list.
+        if (decoded.result.size != 1) {
+            throw JitenApiException(
+                response.code,
+                "Jiten lookup response was incomplete (HTTP ${response.code})",
+            )
+        }
+        return decoded.result.first()
     }
 
     suspend fun fetchFrequency(apiKey: String, key: JitenKey): JitenFrequency =

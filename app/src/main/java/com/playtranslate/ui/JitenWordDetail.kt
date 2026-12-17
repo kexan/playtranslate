@@ -1,11 +1,17 @@
 package com.playtranslate.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.annotation.MainThread
@@ -13,6 +19,7 @@ import androidx.core.view.isNotEmpty
 import androidx.core.view.isVisible
 import com.playtranslate.Prefs
 import com.playtranslate.R
+import com.playtranslate.jiten.JitenApiException
 import com.playtranslate.jiten.JitenKey
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenSession
@@ -84,6 +91,7 @@ internal suspend fun loadJitenChips(
 
 object JitenWordDetail {
     internal const val STATUS_CHIP_TAG = "jiten_status_chip"
+    internal const val ACTION_CHIP_TAG = "jiten_action_chip"
     internal const val FREQUENCY_CHIP_TAG = "jiten_frequency_chip"
 
     @MainThread
@@ -122,22 +130,36 @@ object JitenWordDetail {
 
                 val statusText = jitenStatusText(ctx, chips.status)
                 if (statusText != null) {
-                    val pill = buildJitenPill(ctx, statusText, STATUS_CHIP_TAG)
-                    addJitenChip(ctx, badgeRow, pill)
+                    // The status pill is passive: it only names the current
+                    // state. A separate, visibly named action pill performs
+                    // the write so the tap's effect matches its label.
+                    val statusPill = buildJitenPill(ctx, statusText, STATUS_CHIP_TAG)
+                    addJitenChip(ctx, badgeRow, statusPill)
+                    val actionPill = buildJitenPill(ctx, "", ACTION_CHIP_TAG)
+                    var actionAttached = false
                     var statusKinds = chips.status
                     var statusAction = chips.action
 
                     fun applyStatus(kinds: List<JitenStatusKind>, action: JitenStatusAction) {
                         statusKinds = kinds
                         statusAction = action
-                        pill.text = jitenStatusText(ctx, kinds).orEmpty()
+                        statusPill.text = jitenStatusText(ctx, kinds).orEmpty()
+                        statusPill.setOnClickListener(null)
+                        statusPill.isClickable = false
+                        statusPill.isFocusable = false
+                        statusPill.contentDescription = null
                         if (action != JitenStatusAction.NONE) {
-                            pill.setOnClickListener {
-                                if (!pill.isEnabled) return@setOnClickListener
+                            actionPill.text = ctx.getString(jitenStatusActionRes(action))
+                            actionPill.isEnabled = true
+                            actionPill.isClickable = true
+                            actionPill.isFocusable = true
+                            actionPill.contentDescription = null
+                            actionPill.setOnClickListener {
+                                if (!actionPill.isEnabled) return@setOnClickListener
                                 val key = chips.key ?: return@setOnClickListener
                                 val requested = statusAction
                                 if (requested == JitenStatusAction.NONE) return@setOnClickListener
-                                pill.isEnabled = false
+                                actionPill.isEnabled = false
                                 scope.launch {
                                     val result = repository.setStatusAction(session, key, requested)
                                     if (!isAlive() || !repository.isAccountCurrent(session)) {
@@ -162,29 +184,40 @@ object JitenWordDetail {
                                                 } else {
                                                     applyStatus(statusKinds, JitenStatusAction.NONE)
                                                 }
-                                                pill.isEnabled = true
                                             },
-                                            onFailure = {
+                                            onFailure = { error ->
                                                 Toast.makeText(
                                                     ctx,
                                                     R.string.jiten_status_update_failed,
                                                     Toast.LENGTH_SHORT,
                                                 ).show()
-                                                pill.isEnabled = true
+                                                if (error is JitenApiException && error.statusCode == 401) {
+                                                    // Rejected live re-check: never re-enable
+                                                    // the action; keep the status display-only.
+                                                    applyStatus(statusKinds, JitenStatusAction.NONE)
+                                                } else {
+                                                    actionPill.isEnabled = true
+                                                }
                                             },
                                         )
                                     }
                                 }
                             }
-                            pill.isClickable = true
-                            pill.contentDescription = ctx.getString(jitenStatusActionRes(action))
-                            pill.isEnabled = true
+                            if (!actionAttached) {
+                                val statusIndex = badgeRow.indexOfChild(statusPill)
+                                val insertAt = if (statusIndex >= 0) statusIndex + 1 else badgeRow.childCount
+                                badgeRow.addView(actionPill, insertAt)
+                                actionAttached = true
+                            }
                         } else {
-                            pill.setOnClickListener(null)
-                            pill.isClickable = false
-                            pill.isFocusable = false
-                            pill.contentDescription = null
-                            pill.isEnabled = true
+                            actionPill.setOnClickListener(null)
+                            actionPill.isClickable = false
+                            actionPill.isFocusable = false
+                            actionPill.isEnabled = true
+                            if (actionAttached) {
+                                badgeRow.removeView(actionPill)
+                                actionAttached = false
+                            }
                         }
                     }
 
@@ -209,11 +242,40 @@ object JitenWordDetail {
 private fun removeJitenChips(badgeRow: FlowLayout) {
     for (i in badgeRow.childCount - 1 downTo 0) {
         val tag = badgeRow.getChildAt(i).tag
-        if (tag == JitenWordDetail.STATUS_CHIP_TAG || tag == JitenWordDetail.FREQUENCY_CHIP_TAG) {
+        if (tag == JitenWordDetail.STATUS_CHIP_TAG ||
+            tag == JitenWordDetail.ACTION_CHIP_TAG ||
+            tag == JitenWordDetail.FREQUENCY_CHIP_TAG
+        ) {
             badgeRow.removeViewAt(i)
         }
     }
     badgeRow.isVisible = badgeRow.isNotEmpty()
+}
+
+/** Loading state for the floating Jiten save pill: swaps the icon+label
+ *  content for a centred spinner (keeping the pill's width) and blocks taps. */
+internal class JitenSavePill(private val button: FrameLayout) {
+    private val content: View = button.getChildAt(0)
+    private val spinner: ProgressBar = ProgressBar(button.context).apply {
+        isIndeterminate = true
+        indeterminateTintList =
+            ColorStateList.valueOf(button.context.themeColor(R.attr.ptAccentOn))
+        val size = (18 * button.resources.displayMetrics.density).toInt()
+        layoutParams = FrameLayout.LayoutParams(size, size, Gravity.CENTER)
+        visibility = View.GONE
+    }
+
+    init {
+        ((content as? ViewGroup)?.getChildAt(0) as? ImageView)?.imageTintList =
+            ColorStateList.valueOf(button.context.themeColor(R.attr.ptAccentOn))
+        button.addView(spinner)
+    }
+
+    fun setLoading(loading: Boolean) {
+        button.isEnabled = !loading
+        content.visibility = if (loading) View.INVISIBLE else View.VISIBLE
+        spinner.visibility = if (loading) View.VISIBLE else View.GONE
+    }
 }
 
 private fun addJitenChip(ctx: Context, badgeRow: FlowLayout, pill: TextView) {

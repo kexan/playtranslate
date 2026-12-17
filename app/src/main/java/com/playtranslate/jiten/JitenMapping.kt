@@ -57,6 +57,9 @@ fun jitenStatusKinds(states: List<Int>?, tracked: Boolean): List<JitenStatusKind
 
 fun jitenStatusAction(states: List<Int>?): JitenStatusAction {
     if (states == null) return JitenStatusAction.NONE
+    // Only known Jiten KnownState codes are actionable. An unknown code means
+    // the response shape or vocabulary changed; refuse to write blind.
+    if (states.any { it !in 0..7 }) return JitenStatusAction.NONE
     val set = states.toSet()
     if (3 in set || 7 in set || 6 in set) return JitenStatusAction.NONE
     return if (5 in set) JitenStatusAction.UNMASTER else JitenStatusAction.MASTER

@@ -70,7 +70,7 @@ class JitenMappingTest {
         assertEquals(emptyList<JitenStatusKind>(), jitenStatusKinds(null, tracked = false))
     }
 
-    @Test fun `status actions avoid terminal and derived states`() {
+    @Test fun `status actions avoid terminal and derived states and unknown codes`() {
         assertEquals(JitenStatusAction.NONE, jitenStatusAction(null))
         assertEquals(JitenStatusAction.MASTER, jitenStatusAction(emptyList()))
         assertEquals(JitenStatusAction.MASTER, jitenStatusAction(listOf(0)))
@@ -79,6 +79,10 @@ class JitenMappingTest {
         assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(5, 6)))
         assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(3)))
         assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(2, 7)))
+        assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(99)))
+        assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(0, 99)))
+        assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(5, 8)))
+        assertEquals(JitenStatusAction.NONE, jitenStatusAction(listOf(-1)))
     }
 
     @Test fun `sentence wraps first target surface and enforces 150 chars`() {
@@ -94,10 +98,14 @@ class JitenMappingTest {
     }
 
     @Test fun `session toString does not expose api key`() {
-        val session = JitenSession(1L, "ak_secret_key", "owner", 42)
+        val session = JitenSession(1L, "ak_secret_key", "owner", 42, 3L)
         val text = session.toString()
         assertFalse(text.contains("ak_secret_key"))
-        assertEquals("JitenSession(generation=1, apiKey=[redacted], owner=owner, deckId=42)", text)
+        assertEquals(
+            "JitenSession(generation=1, apiKey=[redacted], owner=owner, " +
+                "deckId=42, deckRevision=3)",
+            text,
+        )
     }
 
     @Test fun `only static decks are selectable`() {

@@ -4,8 +4,12 @@ import android.content.Context
 import androidx.annotation.VisibleForTesting
 import com.playtranslate.Prefs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -42,6 +46,7 @@ class JitenRepository(
     @VisibleForTesting
     internal var stateLock: Mutex = Mutex()
     private val generation = AtomicLong(0)
+    private val deckRevision = AtomicLong(0)
     private val syncMutex = Mutex()
 
     val isConfigured: Boolean
@@ -51,6 +56,9 @@ class JitenRepository(
 
     suspend fun isAccountCurrent(session: JitenSession): Boolean =
         stateLock.withLock { isAccountCurrentLocked(session) }
+
+    suspend fun isDeckCurrent(session: JitenSession): Boolean =
+        stateLock.withLock { isDeckCurrentLocked(session) }
 
     suspend fun connect(apiKey: String): Result<Unit> {
         val candidate = apiKey.trim()
@@ -67,28 +75,36 @@ class JitenRepository(
                     return@withLock Result.failure(JitenAccountChangedException())
                 }
                 val previous = prefs.jitenApiKey
-                if (!prefs.replaceJitenApiKey(candidate)) {
+                val sameAccount = previous == candidate
+                val deckId = if (sameAccount) prefs.jitenDeckId else -1
+                val deckName = if (sameAccount) prefs.jitenDeckName else ""
+                // Key and deck change together so a crash can never publish
+                // the new key with the previous account's deck.
+                if (!prefs.replaceJitenAccount(candidate, deckId, deckName)) {
                     return@withLock Result.failure(JitenStorageException())
                 }
-                if (previous != candidate) {
-                    prefs.jitenDeckId = -1
-                    prefs.jitenDeckName = ""
+                if (!sameAccount) {
                     withContext(Dispatchers.IO) { cache.clear() }
                 }
                 generation.incrementAndGet()
+                deckRevision.incrementAndGet()
                 Result.success(Unit)
             }
         }
     }
 
-    suspend fun disconnect() {
-        withContext(NonCancellable + Dispatchers.IO) {
+    suspend fun disconnect(): Result<Unit> {
+        return withContext(NonCancellable + Dispatchers.IO) {
             stateLock.withLock {
+                // Persist removal first; a failed commit preserves the old
+                // account, deck and cache rather than reporting disconnected.
+                if (!prefs.replaceJitenAccount("", -1, "")) {
+                    return@withLock Result.failure(JitenStorageException())
+                }
                 generation.incrementAndGet()
-                prefs.jitenApiKey = ""
-                prefs.jitenDeckId = -1
-                prefs.jitenDeckName = ""
+                deckRevision.incrementAndGet()
                 withContext(Dispatchers.IO) { cache.clear() }
+                Result.success(Unit)
             }
         }
     }
@@ -98,7 +114,9 @@ class JitenRepository(
         if (!current) return Result.failure(JitenAccountChangedException())
         if (!syncMutex.tryLock()) return Result.failure(JitenBusyException())
         try {
-            val keysResult = runCatchingNonCancellation { client.fetchTrackedKeys(session.apiKey) }
+            val keysResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+                client.fetchTrackedKeys(session.apiKey)
+            }
             if (keysResult.isFailure) {
                 return Result.failure(keysResult.exceptionOrNull()!!)
             }
@@ -128,11 +146,19 @@ class JitenRepository(
         withContext(Dispatchers.IO) { cache.lastSyncAt(session.owner) }
     }
 
+    /** Tracked count and last-sync time read together for [session]; null once
+     *  that session is no longer the current account. */
+    suspend fun syncStats(session: JitenSession): JitenSyncStats? = stateLock.withLock {
+        if (!isAccountCurrentLocked(session)) return@withLock null
+        withContext(Dispatchers.IO) { cache.syncStats(session.owner) }
+    }
+
     suspend fun selectDeck(session: JitenSession, deck: JitenStudyDeck): Boolean =
         stateLock.withLock {
             if (!isAccountCurrentLocked(session)) return@withLock false
             prefs.jitenDeckId = deck.userStudyDeckId
             prefs.jitenDeckName = deck.name
+            deckRevision.incrementAndGet()
             true
         }
 
@@ -151,8 +177,11 @@ class JitenRepository(
         }
         if (cached != null) return Result.success(cached)
 
-        val responseResult = runCatchingNonCancellation {
+        val responseResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.resolveWord(session.apiKey, identity.word, identity.reading)
+        }
+        if (responseResult.exceptionOrNull() is JitenAccountChangedException) {
+            throw JitenAccountChangedException()
         }
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) throw JitenAccountChangedException()
@@ -176,11 +205,11 @@ class JitenRepository(
     }
 
     suspend fun status(session: JitenSession, key: JitenKey): JitenStatusSnapshot? {
-        val current = stateLock.withLock { isAccountCurrentLocked(session) }
-        if (!current) return null
-        val fetched = runCatchingNonCancellation {
+        val fetchedResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.lookupKnownStates(session.apiKey, key)
-        }.getOrNull()
+        }
+        if (fetchedResult.exceptionOrNull() is JitenAccountChangedException) return null
+        val fetched = fetchedResult.getOrNull()
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) return@withLock null
             withContext(Dispatchers.IO) {
@@ -200,16 +229,31 @@ class JitenRepository(
         }
     }
 
-    suspend fun frequency(session: JitenSession, key: JitenKey): JitenFrequency? {
-        val fresh = stateLock.withLock {
-            if (!isAccountCurrentLocked(session)) return@withLock null
-            withContext(Dispatchers.IO) { cache.frequency(session.owner, key, clock()) }
+    suspend fun frequency(session: JitenSession, key: JitenKey): JitenFrequency? = coroutineScope {
+        var stale = false
+        var fresh: JitenFrequencyCache? = null
+        var request: Deferred<Result<JitenFrequency>>? = null
+        stateLock.withLock {
+            if (!isAccountCurrentLocked(session)) {
+                stale = true
+                return@withLock
+            }
+            val cached = withContext(Dispatchers.IO) { cache.frequency(session.owner, key, clock()) }
+            fresh = cached
+            if (cached == null) {
+                request = async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatchingNonCancellation { client.fetchFrequency(session.apiKey, key) }
+                }
+            }
         }
-        if (fresh != null) {
-            return JitenFrequency(JitenFrequencyEntry(fresh.rank, fresh.percentage))
+        // A stale token is not a cache miss: return before dispatching anything.
+        if (stale) return@coroutineScope null
+        val cached = fresh
+        if (cached != null) {
+            return@coroutineScope JitenFrequency(JitenFrequencyEntry(cached.rank, cached.percentage))
         }
-        val fetched = runCatchingNonCancellation { client.fetchFrequency(session.apiKey, key) }
-        return stateLock.withLock {
+        val fetched = request!!.await()
+        stateLock.withLock {
             if (!isAccountCurrentLocked(session)) return@withLock null
             withContext(Dispatchers.IO) {
                 fetched.fold(
@@ -242,10 +286,8 @@ class JitenRepository(
         if (action == JitenStatusAction.NONE) {
             return Result.failure(IllegalArgumentException("no Jiten status action"))
         }
-        val current = stateLock.withLock { isAccountCurrentLocked(session) }
-        if (!current) return Result.failure(JitenAccountChangedException())
 
-        val liveResult = runCatchingNonCancellation {
+        val liveResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.lookupKnownStates(session.apiKey, key)
         }
         if (liveResult.isFailure) {
@@ -277,16 +319,22 @@ class JitenRepository(
         earlyUpdate?.let { return Result.success(it) }
 
         val state = if (action == JitenStatusAction.MASTER) "neverForget-add" else "neverForget-remove"
-        val writeResult = runCatchingNonCancellation {
+        // Validation and request enqueue are one guarded step under the state
+        // lock; the response is awaited without holding it.
+        val writeResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.setVocabularyState(session.apiKey, key, state)
         }
         if (writeResult.isFailure) {
             return Result.failure(writeResult.exceptionOrNull()!!)
         }
 
-        val fresh = runCatchingNonCancellation {
+        val freshResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.lookupKnownStates(session.apiKey, key)
-        }.getOrNull()
+        }
+        if (freshResult.exceptionOrNull() is JitenAccountChangedException) {
+            return Result.failure(JitenAccountChangedException())
+        }
+        val fresh = freshResult.getOrNull()
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) {
                 return@withLock Result.failure(JitenAccountChangedException())
@@ -315,9 +363,8 @@ class JitenRepository(
         sentence: String?,
         source: String? = "PlayTranslate",
     ): Result<JitenAddDeckWordResponse> {
-        val deckCurrent = stateLock.withLock { isDeckCurrentLocked(session) }
-        if (!deckCurrent) return Result.failure(JitenAccountChangedException())
-        val result = runCatchingNonCancellation {
+        // Deck revision ensures A -> B -> A cannot revive an old save token.
+        val result = dispatchIfLocked({ isDeckCurrentLocked(session) }) {
             client.addDeckWord(session.apiKey, session.deckId, key, sentence, source)
         }
         return stateLock.withLock {
@@ -330,9 +377,9 @@ class JitenRepository(
     }
 
     suspend fun studyDecks(session: JitenSession): Result<List<JitenStudyDeck>> {
-        val current = stateLock.withLock { isAccountCurrentLocked(session) }
-        if (!current) return Result.failure(JitenAccountChangedException())
-        val fetched = runCatchingNonCancellation { client.fetchStudyDecks(session.apiKey) }
+        val fetched = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+            client.fetchStudyDecks(session.apiKey)
+        }
         return stateLock.withLock {
             if (!isAccountCurrentLocked(session)) {
                 Result.failure(JitenAccountChangedException())
@@ -350,6 +397,7 @@ class JitenRepository(
             apiKey = key,
             owner = jitenAccountOwner(key),
             deckId = prefs.jitenDeckId,
+            deckRevision = deckRevision.get(),
         )
     }
 
@@ -359,7 +407,37 @@ class JitenRepository(
             session.owner == jitenAccountOwner(session.apiKey)
 
     private fun isDeckCurrentLocked(session: JitenSession): Boolean =
-        isAccountCurrentLocked(session) && prefs.jitenDeckId == session.deckId
+        isAccountCurrentLocked(session) &&
+            prefs.jitenDeckId == session.deckId &&
+            deckRevision.get() == session.deckRevision
+
+    /**
+     * Run [request] only when [isCurrent] still holds under [stateLock], and
+     * start it inside that same lock (undispatched, so the request is enqueued
+     * before the lock releases), then await its response outside the lock.
+     * A stale token yields [JitenAccountChangedException] without dispatch.
+     */
+    private suspend fun <T> dispatchIfLocked(
+        isCurrent: () -> Boolean,
+        request: suspend () -> T,
+    ): Result<T> = coroutineScope {
+        var stale = false
+        val deferred: Deferred<Result<T>>? = stateLock.withLock {
+            if (!isCurrent()) {
+                stale = true
+                null
+            } else {
+                async(start = CoroutineStart.UNDISPATCHED) {
+                    runCatchingNonCancellation { request() }
+                }
+            }
+        }
+        if (stale || deferred == null) {
+            Result.failure(JitenAccountChangedException())
+        } else {
+            deferred.await()
+        }
+    }
 
     private suspend inline fun <T> runCatchingNonCancellation(
         crossinline block: suspend () -> T,

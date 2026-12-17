@@ -17,9 +17,11 @@ import com.playtranslate.jiten.JitenKey
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.RecordingTransport
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -28,6 +30,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
+import org.robolectric.shadows.ShadowAlertDialog
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.nio.file.Files
 
@@ -148,9 +152,9 @@ class JitenSettingsActivityTest {
         await("new account sync after replacement connect") {
             transport.calls.size == 3
         }
-        val expectedDone = ctx.getString(R.string.jiten_settings_sync_done, 1)
+        fun isSyncDoneText(text: String): Boolean = text.startsWith("1 words tracked")
         await("new account sync status") {
-            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == expectedDone }
+            allViews(root).filterIsInstance<TextView>().any { isSyncDoneText(it.text.toString()) }
         }
 
         assertEquals("ak_new", prefs.jitenApiKey)
@@ -173,12 +177,143 @@ class JitenSettingsActivityTest {
             idle()
         }
         assertTrue(
-            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == expectedDone },
+            allViews(root).filterIsInstance<TextView>().any { isSyncDoneText(it.text.toString()) },
         )
         assertFalse(
             allViews(root).filterIsInstance<TextView>().any {
                 it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
             },
         )
+    }
+
+    @Test
+    fun `sync row shows tracked count alongside last sync time`() {
+        prefs.jitenApiKey = "ak_A"
+        // 2026-12-17 14:35 UTC.
+        val lastSyncMs = 1_797_527_700_000L
+        prefs.jitenCommitForTest = null
+        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        // Seed a completed sync with a fixed clock via the repository/cache.
+        runBlocking {
+            val newRepo = JitenRepository(
+                prefs,
+                JitenClient(transport),
+                JitenCache(File(dir, "cache.json")),
+                clock = { lastSyncMs },
+            )
+            // Replace the injected repo for this test's activity.
+            repo = newRepo
+            JitenSettingsActivity.repositoryOverrideForTest = newRepo
+            newRepo.syncKnown(newRepo.session()!!).getOrThrow()
+        }
+        transport.calls.clear()
+        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        val expectedTime = formatJitenSyncTime(ctx, lastSyncMs)
+        val expected = ctx.getString(R.string.jiten_settings_sync_done, 2, expectedTime)
+        await("sync row with count and time") {
+            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == expected }
+        }
+    }
+
+    @Test
+    fun `stale deck picker result after account change shows no error or dialog`() {
+        prefs.jitenApiKey = "ak_A"
+        transport.respond(200, trackedBody(JitenKey(1, 0)))
+        val deckBase = CompletableDeferred<Unit>()
+        val deckGate = SignalingGate(deckBase)
+        transport.respondDelayed(200, """[{"userStudyDeckId":5,"name":"Mining","deckType":2}]""", deckGate)
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        await("initial sync finished") { transport.calls.size == 1 }
+        repeat(5) { Thread.sleep(5); idle() }
+
+        val deckRow = rowFor(ctx.getString(R.string.jiten_settings_deck_row), root)
+        deckRow.performClick()
+        await("deck request in flight") { deckGate.awaited.isCompleted }
+        assertEquals(2, transport.calls.size)
+
+        runBlocking { repo.disconnect().getOrThrow() }
+        idle()
+        deckBase.complete(Unit)
+        repeat(20) {
+            Thread.sleep(10)
+            idle()
+        }
+        assertNull("stale deck list must not open a dialog", ShadowAlertDialog.getLatestAlertDialog())
+        assertFalse(
+            "stale deck failure state must not toast",
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_settings_network_error),
+        )
+    }
+
+    @Test
+    fun `stale sync failure after external account change is not applied to the new account`() {
+        prefs.jitenApiKey = "ak_A"
+        val syncBase = CompletableDeferred<Unit>()
+        val syncGate = SignalingGate(syncBase)
+        transport.respondDelayed(503, """{}""", syncGate)
+        transport.respond(200, """{"mastered":0}""")
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        await("old account sync in flight") { syncGate.awaited.isCompleted }
+
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        idle()
+        syncBase.complete(Unit)
+        repeat(20) {
+            Thread.sleep(10)
+            idle()
+        }
+
+        assertEquals("ak_B", prefs.jitenApiKey)
+        assertFalse(
+            "stale sync failure must not show for the new account",
+            allViews(root).filterIsInstance<TextView>().any {
+                it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
+            },
+        )
+    }
+
+    @Test
+    fun `failed disconnect surfaces storage error and keeps the account connected`() {
+        prefs.jitenApiKey = "ak_A"
+        prefs.jitenDeckId = 9
+        prefs.jitenDeckName = "Mining"
+        transport.respond(200, trackedBody(JitenKey(1, 0)))
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        await("initial sync call") { transport.calls.size == 1 }
+        repeat(5) { Thread.sleep(5); idle() }
+
+        prefs.jitenCommitForTest = { false }
+        try {
+            val disconnect = allViews(root).filterIsInstance<MaterialButton>().single {
+                it.text.toString() == ctx.getString(R.string.jiten_settings_disconnect)
+            }
+            disconnect.performClick()
+            await("storage error toast") {
+                ShadowToast.getTextOfLatestToast() ==
+                    ctx.getString(R.string.jiten_settings_storage_error)
+            }
+        } finally {
+            prefs.jitenCommitForTest = null
+        }
+        assertEquals("ak_A", prefs.jitenApiKey)
+        assertEquals(9, prefs.jitenDeckId)
+        assertEquals("Mining", prefs.jitenDeckName)
+        assertTrue(runBlocking { repo.session() != null })
+    }
+
+    /** Find the clickable row containing [label]. */
+    private fun rowFor(label: String, root: View): View {
+        val title = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == label }
+        var current: View? = title
+        while (current != null && !current.isClickable) current = current.parent as? View
+        return requireNotNull(current) { "no clickable row for $label" }
     }
 }

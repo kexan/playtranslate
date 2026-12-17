@@ -4829,7 +4829,7 @@
     <string name="jiten_settings_connected">Connected</string>
     <string name="jiten_settings_disconnect">Disconnect</string>
     <string name="jiten_settings_invalid_key">That API key was not accepted by Jiten.</string>
-    <string name="jiten_settings_storage_error">Couldn\'t save the API key on this device.</string>
+    <string name="jiten_settings_storage_error">Couldn\'t save Jiten changes on this device.</string>
     <string name="jiten_settings_network_error">Couldn\'t reach Jiten. Check your connection and try again.</string>
     <string name="jiten_settings_deck_row">Study deck</string>
     <string name="jiten_settings_deck_none">Not selected</string>
@@ -4838,7 +4838,7 @@
     <string name="jiten_settings_show_frequency">Show Jiten frequency</string>
     <string name="jiten_settings_sync_now">Sync known words</string>
     <string name="jiten_settings_sync_never">Never synced</string>
-    <string name="jiten_settings_sync_done"><xliff:g id="count" example="1200">%1$d</xliff:g> words tracked</string>
+    <string name="jiten_settings_sync_done"><xliff:g id="count" example="1200">%1$d</xliff:g> words tracked · <xliff:g id="time" example="Dec 17, 14:30">%2$s</xliff:g></string>
     <string name="jiten_settings_sync_failed">Sync failed — tap to retry</string>
     <string name="jiten_settings_sync_busy">Sync already running</string>
     <string name="jiten_settings_open_website">Open jiten.moe settings</string>

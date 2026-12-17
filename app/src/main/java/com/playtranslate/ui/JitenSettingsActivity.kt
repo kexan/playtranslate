@@ -88,10 +88,20 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         super.onResume()
         if (!isAlive) return
         lifecycleScope.launch {
-            val pair = withContext(Dispatchers.IO) { repo.trackedCount() to repo.lastSyncAt() }
-            trackedCount = pair.first
-            lastSyncAt = pair.second
-            if (isAlive) render()
+            val session = repo.session()
+            val stats = if (session != null) {
+                withContext(Dispatchers.IO) { repo.syncStats(session) }
+            } else null
+            if (!isAlive) return@launch
+            if (session != null) {
+                if (stats == null || !repo.isAccountCurrent(session)) return@launch
+                trackedCount = stats.trackedCount
+                lastSyncAt = stats.lastSyncAt
+            } else {
+                trackedCount = 0
+                lastSyncAt = 0L
+            }
+            render()
         }
         if (!entrySynced && repo.isConfigured) {
             entrySynced = true
@@ -297,7 +307,11 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
 
         syncStatus.text = when {
             lastSyncFailed -> getString(R.string.jiten_settings_sync_failed)
-            lastSyncAt > 0L -> getString(R.string.jiten_settings_sync_done, trackedCount)
+            lastSyncAt > 0L -> getString(
+                R.string.jiten_settings_sync_done,
+                trackedCount,
+                formatJitenSyncTime(this, lastSyncAt),
+            )
             else -> getString(R.string.jiten_settings_sync_never)
         }
         syncRow.isEnabled = configured && !syncInFlight
@@ -361,19 +375,25 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         render()
         disconnectJob = lifecycleScope.launch {
             try {
-                withContext(Dispatchers.IO) { repo.disconnect() }
-            } finally {
-                syncInFlight = false
-                connectInFlight = false
-                lastSyncFailed = false
-                trackedCount = 0
-                lastSyncAt = 0L
-                apiKeyInput.setText("")
-                disconnectInFlight = false
-                if (isAlive) {
-                    render()
-                    toast(R.string.jiten_settings_disconnected_toast)
+                val result = withContext(Dispatchers.IO) { repo.disconnect() }
+                val error = result.exceptionOrNull()
+                if (error != null) {
+                    error.cancellationOrNull()?.let { throw it }
+                    syncInFlight = false
+                    connectInFlight = false
+                    toast(connectErrorRes(error))
+                } else {
+                    syncInFlight = false
+                    connectInFlight = false
+                    lastSyncFailed = false
+                    trackedCount = 0
+                    lastSyncAt = 0L
+                    apiKeyInput.setText("")
+                    if (isAlive) toast(R.string.jiten_settings_disconnected_toast)
                 }
+            } finally {
+                disconnectInFlight = false
+                if (isAlive) render()
             }
         }
     }
@@ -391,6 +411,8 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                     null
                 },
             )
+            // A stale response belongs to a previous account: drop it silently.
+            if (!isAlive || !repo.isAccountCurrent(session)) return@launch
             if (decks == null) {
                 toast(R.string.jiten_settings_network_error)
                 return@launch
@@ -399,7 +421,6 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 toast(R.string.jiten_settings_no_static_decks)
                 return@launch
             }
-            if (!isAlive) return@launch
             AlertDialog.Builder(this@JitenSettingsActivity)
                 .setTitle(R.string.jiten_settings_deck_row)
                 .setItems(decks.map { it.name }.toTypedArray()) { _, which ->
@@ -412,10 +433,12 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
     private fun selectDeck(session: JitenSession, deck: JitenStudyDeck) {
         lifecycleScope.launch {
             val selected = withContext(Dispatchers.IO) { repo.selectDeck(session, deck) }
+            if (!isAlive) return@launch
+            if (!repo.isAccountCurrent(session)) return@launch
             if (!selected) {
                 toast(R.string.jiten_settings_network_error)
             }
-            if (isAlive) render()
+            render()
         }
     }
 
@@ -432,16 +455,15 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             try {
                 val session = repo.session() ?: return@launch
                 val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
+                result.onFailure { error -> error.cancellationOrNull()?.let { throw it } }
+                if (!isAlive || !repo.isAccountCurrent(session)) return@launch
+                val stats = withContext(Dispatchers.IO) { repo.syncStats(session) }
+                    ?: return@launch
+                if (!isAlive || !repo.isAccountCurrent(session)) return@launch
                 result.onSuccess { lastSyncFailed = false }
-                    .onFailure { error ->
-                        error.cancellationOrNull()?.let { throw it }
-                        lastSyncFailed = true
-                    }
-                val pair = withContext(Dispatchers.IO) {
-                    repo.trackedCount() to repo.lastSyncAt()
-                }
-                trackedCount = pair.first
-                lastSyncAt = pair.second
+                    .onFailure { lastSyncFailed = true }
+                trackedCount = stats.trackedCount
+                lastSyncAt = stats.lastSyncAt
             } finally {
                 syncInFlight = false
                 if (isAlive) render()

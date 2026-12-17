@@ -129,4 +129,49 @@ class PrefsJitenTest {
         assertTrue(rejecting.replaceJitenApiKey(""))
         assertEquals("", rejecting.jitenApiKey)
     }
+
+    @Test fun `jiten account transaction commits key and deck together and preserves previous on failure`() {
+        val prefs = Prefs(ctx, TestSecretCodec())
+        prefs.jitenApiKey = "ak_old"
+        prefs.jitenDeckId = 7
+        prefs.jitenDeckName = "Mining"
+        val oldStored = sp().getString("jiten_api_key", null)
+
+        // Encryption failure leaves key and both deck fields untouched.
+        assertFalse(Prefs(ctx, TestSecretCodec(encryptWorks = false)).replaceJitenAccount("ak_new", -1, ""))
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals(7, sp().getInt("jiten_deck_id", -1))
+        assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+
+        // Verification failure also leaves everything untouched.
+        val rejectCandidate = object : SecretCodec {
+            private val delegate = TestSecretCodec()
+            override fun encrypt(context: String, plaintext: String): String? =
+                delegate.encrypt(context, plaintext)
+            override fun decrypt(context: String, stored: String): String? =
+                if (stored == TestSecretCodec.enc(context, "ak_bad")) null
+                else delegate.decrypt(context, stored)
+        }
+        assertFalse(Prefs(ctx, rejectCandidate).replaceJitenAccount("ak_bad", -1, ""))
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals(7, sp().getInt("jiten_deck_id", -1))
+        assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+
+        // Commit failure restores all three fields to the previous account.
+        prefs.jitenCommitForTest = { false }
+        assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New"))
+        prefs.jitenCommitForTest = null
+        assertEquals(oldStored, sp().getString("jiten_api_key", null))
+        assertEquals(7, sp().getInt("jiten_deck_id", -1))
+        assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+
+        // Success publishes key + cleared deck atomically; clearing works too.
+        assertTrue(prefs.replaceJitenAccount("ak_new", -1, ""))
+        assertEquals("ak_new", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+        assertEquals(-1, sp().getInt("jiten_deck_id", 7))
+        assertEquals("", sp().getString("jiten_deck_name", "x"))
+        assertTrue(prefs.replaceJitenAccount("", -1, ""))
+        assertEquals("", Prefs(ctx, TestSecretCodec()).jitenApiKey)
+    }
 }

@@ -26,17 +26,27 @@ data class JitenStatusUpdate(
 )
 
 /** One signed-in Jiten session. [generation] invalidates caches and
- *  in-flight reads when the account changes. */
+ *  in-flight reads when the account changes; [deckRevision] invalidates save
+ *  tokens on any deck selection, so changing A → B → A cannot revive an old
+ *  token for A. */
 data class JitenSession(
     val generation: Long,
     val apiKey: String,
     val owner: String,
     val deckId: Int,
+    val deckRevision: Long,
 ) {
     /** Never render the raw API key; logs and diagnostics interpolate this. */
     override fun toString(): String =
-        "JitenSession(generation=$generation, apiKey=[redacted], owner=$owner, deckId=$deckId)"
+        "JitenSession(generation=$generation, apiKey=[redacted], owner=$owner, " +
+            "deckId=$deckId, deckRevision=$deckRevision)"
 }
+
+/** Tracked-word count and last successful sync time for one account session. */
+data class JitenSyncStats(
+    val trackedCount: Int,
+    val lastSyncAt: Long,
+)
 
 @Serializable
 data class JitenKnownAmount(

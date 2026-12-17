@@ -786,6 +786,51 @@ class Prefs internal constructor(
         }
     }
 
+    /** Test seam: lets a JVM test force the synchronous Jiten account+deck
+     *  transaction commit to fail without touching disk. Null in production. */
+    @VisibleForTesting
+    internal var jitenCommitForTest: ((SharedPreferences.Editor) -> Boolean)? = null
+
+    /**
+     * Verify-before-publish synchronous replacement of the Jiten account and
+     * its deck selection in one SharedPreferences transaction. An empty key
+     * clears the account. On any encryption/verification/commit failure the
+     * previous key and deck fields are restored and false is returned.
+     */
+    internal fun replaceJitenAccount(apiKey: String, deckId: Int, deckName: String): Boolean {
+        val storedKey = stageSecret(KEY_JITEN_API_KEY, apiKey) ?: return false
+        synchronized(DECRYPTED_SECRETS) {
+            val previousStored = sp.getString(KEY_JITEN_API_KEY, null)
+            val previousDeckId = sp.getInt(KEY_JITEN_DECK_ID, -1)
+            val previousDeckName = sp.getString(KEY_JITEN_DECK_NAME, "") ?: ""
+            val editor = sp.edit()
+            editor.putString(KEY_JITEN_API_KEY, storedKey)
+            editor.putInt(KEY_JITEN_DECK_ID, deckId)
+            editor.putString(KEY_JITEN_DECK_NAME, deckName)
+            val committed = jitenCommitForTest?.invoke(editor) ?: editor.commit()
+            if (!committed) {
+                val restore = sp.edit()
+                if (previousStored == null) restore.remove(KEY_JITEN_API_KEY)
+                else restore.putString(KEY_JITEN_API_KEY, previousStored)
+                restore.putInt(KEY_JITEN_DECK_ID, previousDeckId)
+                restore.putString(KEY_JITEN_DECK_NAME, previousDeckName)
+                restore.commit()
+                return false
+            }
+            DECRYPTED_SECRETS.remove(KEY_JITEN_API_KEY)
+            return true
+        }
+    }
+
+    /** Encrypt and round-trip-verify a secret candidate; "" clears the slot. */
+    private fun stageSecret(key: String, value: String): String? {
+        if (value.isEmpty()) return ""
+        val encrypted = codec.encrypt(key, value) ?: return null
+        val decrypted = codec.decrypt(key, encrypted) ?: return null
+        if (decrypted != value) return null
+        return encrypted
+    }
+
     /**
      * Verify-before-publish replacement for a secret slot: encrypt [value],
      * verify the ciphertext decrypts back to [value], then publish it
@@ -793,14 +838,7 @@ class Prefs internal constructor(
      * untouched and returns false.
      */
     internal fun replaceSecret(key: String, value: String): Boolean {
-        val stored = if (value.isEmpty()) {
-            ""
-        } else {
-            val encrypted = codec.encrypt(key, value) ?: return false
-            val decrypted = codec.decrypt(key, encrypted) ?: return false
-            if (decrypted != value) return false
-            encrypted
-        }
+        val stored = stageSecret(key, value) ?: return false
         synchronized(DECRYPTED_SECRETS) {
             val previousStored = sp.getString(key, null)
             val editor = sp.edit()

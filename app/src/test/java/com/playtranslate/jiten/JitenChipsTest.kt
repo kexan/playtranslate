@@ -322,7 +322,7 @@ class JitenChipsTest {
     }
 
     @Test
-    fun `attach renders pills and clicking master issues the write with the unwrapped key`() {
+    fun `attach renders passive status pill and a visibly named master action pill`() {
         configure()
         transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
         transport.respond(200, lookupBody(0))
@@ -340,32 +340,114 @@ class JitenChipsTest {
                 identity = identity,
                 repository = repo,
             )
-            awaitUntil("status and frequency chips") {
+            awaitUntil("status, action and frequency chips") {
                 pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
+                    pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null &&
                     pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG) != null
             }
             val statusPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
+            val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
             val frequencyPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG)!!
             assertEquals("Jiten: New", statusPill.text.toString())
-            assertEquals("Master in Jiten", statusPill.contentDescription)
-            assertTrue(statusPill.isClickable)
+            assertFalse("status pill is passive", statusPill.hasOnClickListeners())
+            assertFalse(statusPill.isClickable)
+            assertNull(statusPill.contentDescription)
+            assertEquals("Master in Jiten", actionPill.text.toString())
+            assertTrue(actionPill.isClickable)
             assertEquals("Jiten #42", frequencyPill.text.toString())
             assertFalse(frequencyPill.isClickable)
 
             transport.respond(200, lookupBody(0))
             transport.respond(200, "{}")
             transport.respond(200, lookupBody(5))
-            statusPill.performClick()
+            actionPill.performClick()
             awaitUntil("status pill updated after mastering") {
-                statusPill.text.toString() == "Jiten: Mastered"
+                statusPill.text.toString() == "Jiten: Mastered" &&
+                    actionPill.text.toString() == "Unmaster in Jiten"
             }
             val write = transport.calls.single { it.url.endsWith("/srs/set-vocabulary-state") }
             assertTrue(write.body.orEmpty().contains("\"wordId\":10"))
             assertTrue(write.body.orEmpty().contains("\"readingIndex\":0"))
             assertTrue(write.body.orEmpty().contains("\"state\":\"neverForget-add\""))
             assertEquals("Mastered in Jiten", ShadowToast.getTextOfLatestToast())
-            assertEquals("Unmaster in Jiten", statusPill.contentDescription)
-            assertTrue(statusPill.isClickable)
+            assertTrue(actionPill.isClickable)
+            assertTrue(actionPill.isEnabled)
+            assertFalse("status pill remains passive", statusPill.hasOnClickListeners())
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `rejected live re-check 401 removes the action pill and leaves status display only`() {
+        configure()
+        prefs.jitenShowFrequency = false
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0))
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            awaitUntil("action pill before click") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+            }
+            val statusPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
+            val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+            transport.respond(401, """{"secret":"revoked"}""")
+            actionPill.performClick()
+            awaitUntil("action pill removed after 401") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null
+            }
+            assertEquals("Jiten: New", statusPill.text.toString())
+            assertFalse(statusPill.hasOnClickListeners())
+            assertFalse(statusPill.isClickable)
+            assertEquals(
+                ctx.getString(R.string.jiten_status_update_failed),
+                ShadowToast.getTextOfLatestToast(),
+            )
+            assertTrue(
+                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `unknown state code is not actionable and never clicks a write`() {
+        configure()
+        prefs.jitenShowFrequency = false
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(99))
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            val job = scope.coroutineContext[Job]!!.children.single()
+            awaitUntil("attach done with unknown state") { job.isCompleted }
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+            assertTrue(
+                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
+            )
         } finally {
             scope.cancel()
         }
@@ -400,6 +482,10 @@ class JitenChipsTest {
             assertFalse(pill.isClickable)
             assertFalse(pill.hasOnClickListeners())
             assertNull(pill.contentDescription)
+            assertNull(
+                "display-only status has no action pill",
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG),
+            )
         } finally {
             scope.cancel()
         }

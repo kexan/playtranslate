@@ -6,6 +6,7 @@ import kotlinx.coroutines.withTimeout
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.BufferedSource
 import okio.Source
@@ -84,6 +85,23 @@ class JitenClientTest {
         assertEquals(5, client.fetchStudyDecks("ak_test").single().userStudyDeckId)
     }
 
+    @Test fun `lookup requires exactly one result row while accepting an empty inner row`() = runBlocking {
+        transport.respond(200, """{"result":[[]]}""")
+        assertEquals(emptyList<Int>(), client.lookupKnownStates("ak_test", JitenKey(123, 2)))
+
+        for (body in listOf("{}", """{"result":[]}""", """{"result":[[1],[2]]}""")) {
+            transport.respond(200, body)
+            val e = runCatching {
+                client.lookupKnownStates("ak_test", JitenKey(123, 2))
+            }.exceptionOrNull()
+            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
+            e as JitenApiException
+            assertEquals(200, e.statusCode)
+            assertFalse(e.message.orEmpty().contains(body))
+            assertNull(e.cause)
+        }
+    }
+
     @Test fun `validate decodes amount`() = runBlocking {
         transport.respond(200, """{"mastered":4,"young":2}""")
         assertEquals(4, client.validate("ak_new").mastered)
@@ -106,8 +124,17 @@ class JitenClientTest {
             .followRedirects(false)
             .followSslRedirects(false)
             .addInterceptor { chain ->
+                // Terminal: this branch must never be reached, so record the
+                // unexpected send and answer synthetically instead of hitting
+                // the network via proceed().
                 sent = true
-                chain.proceed(chain.request())
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("unexpected")
+                    .body("{}".toResponseBody("application/json".toMediaType()))
+                    .build()
             }
             .build()
         val badKey = "ak_secret\nX-Evil: injected-sentinel"

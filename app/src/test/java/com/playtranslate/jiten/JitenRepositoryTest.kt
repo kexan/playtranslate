@@ -910,6 +910,213 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `frequency returns null for a stale session without issuing a request`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        repo.disconnect().getOrThrow()
+        val callsBefore = transport.calls.size
+
+        assertNull(repo.frequency(session, JitenKey(1, 0)))
+        assertEquals(callsBefore, transport.calls.size)
+    }
+
+    @Test
+    fun `deck change A to B back to A does not revive an old save token`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "A", 2)))
+        val sessionA1 = repo.session()!!
+        assertTrue(repo.selectDeck(sessionA1, JitenStudyDeck(8, "B", 2)))
+        assertTrue(repo.selectDeck(repo.session()!!, JitenStudyDeck(7, "A", 2)))
+        val sessionA2 = repo.session()!!
+
+        assertEquals(sessionA1.deckId, sessionA2.deckId)
+        assertNotEquals(sessionA1.deckRevision, sessionA2.deckRevision)
+        assertTrue(repo.isAccountCurrent(sessionA1))
+        assertFalse(repo.isDeckCurrent(sessionA1))
+        assertTrue(repo.isDeckCurrent(sessionA2))
+
+        val callsBefore = transport.calls.size
+        val result = repo.addToDeck(sessionA1, JitenKey(1, 0), null)
+        assertTrue(result.exceptionOrNull() is JitenAccountChangedException)
+        assertEquals(callsBefore, transport.calls.size)
+    }
+
+    @Test
+    fun `writes validate and enqueue under the state lock without holding it for the response`() =
+        runBlocking {
+            val deck = JitenStudyDeck(9, "Mining", 2)
+            transport.respond(200, """{"mastered":0}""")
+            repo.connect("ak_A").getOrThrow()
+            val base = repo.session()!!
+            assertTrue(repo.selectDeck(base, deck))
+            val session = repo.session()!!
+
+            // Save dispatch: request observed while locked, response awaited unlocked.
+            val saveBase = CompletableDeferred<Unit>()
+            val saveGate = SignalingGate(saveBase)
+            var lockHeldAtSaveDispatch: Boolean? = null
+            transport.respondDelayed(
+                200,
+                """{"success":true,"sentenceStored":null}""",
+                saveGate,
+            ) { lockHeldAtSaveDispatch = repo.stateLock.isLocked }
+            val saveJob = async(Dispatchers.Default) {
+                repo.addToDeck(session, JitenKey(1, 0), null)
+            }
+            withTimeout(5_000) { saveGate.awaited.await() }
+            assertEquals(true, lockHeldAtSaveDispatch)
+            assertNotNull(withTimeout(5_000) { repo.session() })
+            assertFalse(saveBase.isCompleted)
+            saveBase.complete(Unit)
+            assertTrue(withTimeout(5_000) { saveJob.await() }.isSuccess)
+
+            // Status write dispatch follows the same contract.
+            val statusBase = CompletableDeferred<Unit>()
+            val statusGate = SignalingGate(statusBase)
+            var lockHeldAtStatusDispatch: Boolean? = null
+            transport.respond(200, lookupBody(0))
+            transport.respondDelayed(
+                200,
+                """{"success":true}""",
+                statusGate,
+            ) { lockHeldAtStatusDispatch = repo.stateLock.isLocked }
+            transport.respond(200, lookupBody(5))
+            val statusJob = async(Dispatchers.Default) {
+                repo.setStatusAction(session, JitenKey(2, 0), JitenStatusAction.MASTER)
+            }
+            withTimeout(5_000) { statusGate.awaited.await() }
+            assertEquals(true, lockHeldAtStatusDispatch)
+            assertNotNull(withTimeout(5_000) { repo.session() })
+            assertFalse(statusBase.isCompleted)
+            statusBase.complete(Unit)
+            val update = withTimeout(5_000) { statusJob.await() }.getOrThrow()
+            assertTrue(update.applied)
+            assertEquals(listOf(5), update.states)
+        }
+
+    @Test
+    fun `incomplete lookup responses cannot authorize or execute status writes`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val owner = session.owner
+        val cachedKey = JitenKey(1, 0)
+        cache.bindOwner(owner)
+        cache.putStates(owner, cachedKey, listOf(1))
+
+        // A malformed live read is display-only (cached states, not authoritative).
+        transport.respond(200, "{}")
+        val fallback = repo.status(session, cachedKey)!!
+        assertEquals(listOf(1), fallback.states)
+        assertTrue(fallback.tracked.not())
+        assertFalse(fallback.authoritative)
+
+        val setStateCallsBefore = transport.calls.count {
+            it.url.endsWith("/srs/set-vocabulary-state")
+        }
+        for (body in listOf("{}", """{"result":[]}""", """{"result":[[99]]}""")) {
+            val key = JitenKey(2, 0)
+            val callsBefore = transport.calls.size
+            transport.respond(200, body)
+            if (body.contains("99")) {
+                // Unknown state code is an unchanged result, never a write.
+                val unchanged = repo.setStatusAction(session, key, JitenStatusAction.MASTER)
+                    .getOrThrow()
+                assertFalse(unchanged.applied)
+                assertEquals(listOf(99), unchanged.states)
+                assertEquals(callsBefore + 1, transport.calls.size)
+            } else {
+                val result = repo.setStatusAction(session, key, JitenStatusAction.MASTER)
+                assertTrue("expected failure for $body", result.isFailure)
+                assertEquals(callsBefore + 1, transport.calls.size)
+            }
+            assertEquals(
+                setStateCallsBefore,
+                transport.calls.count { it.url.endsWith("/srs/set-vocabulary-state") },
+            )
+        }
+
+        // A valid empty inner row is an authoritative empty state and allows Master.
+        val key3 = JitenKey(3, 0)
+        transport.respond(200, """{"result":[[]]}""")
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(5))
+        val applied = repo.setStatusAction(session, key3, JitenStatusAction.MASTER).getOrThrow()
+        assertTrue(applied.applied)
+        assertEquals(listOf(5), applied.states)
+        assertEquals(setStateCallsBefore + 1, transport.calls.count {
+            it.url.endsWith("/srs/set-vocabulary-state")
+        })
+    }
+
+    @Test
+    fun `connect commits key and deck atomically and preserves old account on commit failure`() =
+        runBlocking {
+            val deck = JitenStudyDeck(9, "Mining", 2)
+            transport.respond(200, """{"mastered":0}""")
+            repo.connect("ak_old").getOrThrow()
+            val base = repo.session()!!
+            assertTrue(repo.selectDeck(base, deck))
+            val deckSession = repo.session()!!
+            val oldOwner = deckSession.owner
+            cache.bindOwner(oldOwner)
+            cache.replaceTracked(oldOwner, listOf(JitenKey(5, 0)), 77)
+
+            prefs.jitenCommitForTest = { false }
+            transport.respond(200, """{"mastered":0}""")
+            val failed = repo.connect("ak_new")
+            prefs.jitenCommitForTest = null
+            assertTrue(failed.exceptionOrNull() is JitenStorageException)
+            assertEquals("ak_old", prefs.jitenApiKey)
+            assertEquals(9, prefs.jitenDeckId)
+            assertEquals("Mining", prefs.jitenDeckName)
+            assertEquals("ak_old", repo.session()!!.apiKey)
+            assertTrue(repo.isDeckCurrent(deckSession))
+            assertTrue(cache.isTracked(oldOwner, JitenKey(5, 0)))
+
+            transport.respond(200, """{"mastered":0}""")
+            repo.connect("ak_new").getOrThrow()
+            assertEquals("ak_new", prefs.jitenApiKey)
+            assertEquals(-1, prefs.jitenDeckId)
+            assertEquals("", prefs.jitenDeckName)
+            assertFalse(cache.isTracked(oldOwner, JitenKey(5, 0)))
+        }
+
+    @Test
+    fun `disconnect storage failure preserves account deck and cache and reports failure`() =
+        runBlocking {
+            val deck = JitenStudyDeck(9, "Mining", 2)
+            transport.respond(200, """{"mastered":0}""")
+            transport.respond(200, trackedBody(JitenKey(5, 0)))
+            repo.connect("ak_A").getOrThrow()
+            val base = repo.session()!!
+            assertTrue(repo.selectDeck(base, deck))
+            val session = repo.session()!!
+            repo.syncKnown(session).getOrThrow()
+
+            prefs.jitenCommitForTest = { false }
+            val failed = repo.disconnect()
+            prefs.jitenCommitForTest = null
+            assertTrue(failed.exceptionOrNull() is JitenStorageException)
+            assertEquals("ak_A", prefs.jitenApiKey)
+            assertEquals(9, prefs.jitenDeckId)
+            assertEquals("Mining", prefs.jitenDeckName)
+            assertTrue(repo.isAccountCurrent(session))
+            assertTrue(repo.isDeckCurrent(session))
+            assertTrue(cache.hasSynced(session.owner))
+
+            assertTrue(repo.disconnect().isSuccess)
+            assertEquals("", prefs.jitenApiKey)
+            assertEquals(-1, prefs.jitenDeckId)
+            assertEquals("", prefs.jitenDeckName)
+            assertFalse(repo.isAccountCurrent(session))
+            assertFalse(cache.hasSynced(session.owner))
+        }
+
+    @Test
     fun `frequency uses fresh cache, stale fallback on failure, and refetches after ttl`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

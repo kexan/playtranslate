@@ -72,6 +72,7 @@ import com.playtranslate.translation.ChineseScriptConverter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -99,6 +100,9 @@ class WordDetailBinder(
     private val ctx: Context,
     private val scope: CoroutineScope,
     private val ui: Ui,
+    /** Test seams for the Jiten save/status surfaces; null in production. */
+    private val prefsOverride: Prefs? = null,
+    private val jitenRepositoryOverride: JitenRepository? = null,
 ) {
     /** Launch-time inputs — the fragment's arguments bundle, as a value. */
     data class Args(
@@ -599,7 +603,7 @@ class WordDetailBinder(
         // the first row sits the expected 8dp under the headword.
         val toolbarSlotPx = if (embedded) 0 else dp(56)
 
-        val prefs = Prefs(ctx.applicationContext)
+        val prefs = prefsOverride ?: Prefs(ctx.applicationContext)
         val sourceLangId = prefs.sourceLangId
         val targetLangCode = prefs.targetLang
 
@@ -813,27 +817,33 @@ class WordDetailBinder(
                     content.paddingRight,
                     ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance),
                 )
+                val jitenPill = JitenSavePill(btnAddJiten)
                 btnAddJiten.setOnClickListener {
                     if (!btnAddJiten.isEnabled) return@setOnClickListener
-                    btnAddJiten.isEnabled = false
+                    jitenPill.setLoading(true)
                     val appCtx = ctx.applicationContext
                     scope.launch {
-                        val repo = JitenRepository.get(appCtx)
+                        val repo = jitenRepositoryOverride ?: JitenRepository.get(appCtx)
                         val session = repo.session()
                         if (session == null) {
-                            withContext(Dispatchers.Main) { btnAddJiten.isEnabled = true }
+                            withContext(Dispatchers.Main) { jitenPill.setLoading(false) }
                             return@launch
                         }
-                        val outcome = saveWordToJiten(repo, session, identity, ankiSentence().original)
+                        val saved = try {
+                            saveWordToJiten(repo, session, identity, ankiSentence().original)
+                        } finally {
+                            withContext(NonCancellable + Dispatchers.Main) {
+                                jitenPill.setLoading(false)
+                            }
+                        }
                         withContext(Dispatchers.Main) {
-                            if (ui.isAlive) {
+                            if (ui.isAlive && repo.isDeckCurrent(session)) {
                                 Toast.makeText(
                                     ctx,
-                                    jitenSaveOutcomeRes(outcome),
+                                    jitenSaveOutcomeRes(saved),
                                     Toast.LENGTH_SHORT,
                                 ).show()
                             }
-                            btnAddJiten.isEnabled = true
                         }
                     }
                 }
@@ -1947,9 +1957,10 @@ class WordDetailBinder(
                 scope = scope,
                 badgeRow = badgeRow,
                 isAlive = { ui.isAlive },
-                prefs = Prefs(ctx.applicationContext),
+                prefs = prefsOverride ?: Prefs(ctx.applicationContext),
                 sourceLangId = sourceLangId,
                 identity = jitenIdentity,
+                repository = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext),
             )
         }
 
