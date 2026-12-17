@@ -1,0 +1,117 @@
+package com.playtranslate.jiten
+
+import kotlinx.serialization.Serializable
+
+/** A word's Jiten identity: JMdict `ent_seq` plus Jiten's form index. */
+@Serializable
+data class JitenKey(val wordId: Int, val readingIndex: Int)
+
+/** What the app knows about a word's Jiten status. [states] are Jiten
+ *  `KnownState` ints, null when the word has not been read authoritatively;
+ *  [tracked] comes from the synced tracking set; [authoritative] marks a
+ *  per-word authenticated read (a public `[0]` is never trusted). */
+data class JitenStatusSnapshot(
+    val states: List<Int>?,
+    val tracked: Boolean,
+    val authoritative: Boolean,
+)
+
+/** One signed-in Jiten session. [generation] invalidates caches and
+ *  in-flight reads when the account changes. */
+data class JitenSession(
+    val generation: Long,
+    val apiKey: String,
+    val owner: String,
+    val deckId: Int,
+)
+
+@Serializable
+data class JitenKnownAmount(
+    val young: Int = 0,
+    val mature: Int = 0,
+    val mastered: Int = 0,
+    val blacklisted: Int = 0,
+)
+
+@Serializable
+data class JitenStudyDeck(
+    val userStudyDeckId: Int,
+    val name: String = "",
+    val deckType: Int = 0,
+)
+
+@Serializable
+data class JitenFrequency(
+    val global: JitenFrequencyEntry = JitenFrequencyEntry(),
+)
+
+@Serializable
+data class JitenFrequencyEntry(
+    val rank: Int = 0,
+    val percentage: Double = 0.0,
+    val amount: Int = 0,
+)
+
+@Serializable
+data class JitenResolveWordsRequest(
+    val pairs: List<JitenResolvePair>,
+    val parseWords: Boolean = false,
+)
+
+@Serializable
+data class JitenResolvePair(
+    val word: String,
+    val reading: String? = null,
+)
+
+@Serializable
+data class JitenResolveWordsResponse(
+    val resolved: List<JitenResolvedWord> = emptyList(),
+)
+
+@Serializable
+data class JitenResolvedWord(
+    val word: String = "",
+    val reading: String = "",
+    val wordId: Int = 0,
+    val readingIndex: Int = 0,
+)
+
+@Serializable
+data class JitenAddDeckWordRequest(
+    val wordId: Int,
+    val readingIndex: Int,
+    val occurrences: Int = 1,
+    val sentence: String? = null,
+    val source: String? = null,
+)
+
+@Serializable
+data class JitenAddDeckWordResponse(
+    val success: Boolean = false,
+    val sentenceStored: Boolean? = null,
+    val sentenceLimitReached: Boolean = false,
+)
+
+@Serializable
+data class JitenSetVocabularyStateRequest(
+    val wordId: Int,
+    val readingIndex: Int,
+    val state: String,
+)
+
+@Serializable
+data class JitenLookupVocabularyRequest(
+    val words: List<List<Int>>,
+)
+
+@Serializable
+data class JitenLookupVocabularyResponse(
+    val result: List<List<Int>> = emptyList(),
+)
+
+enum class JitenStatusKind {
+    NEW, MASTERED, MATURE, LEARNING, DUE, BLACKLISTED, SUSPENDED, REDUNDANT, TRACKED
+}
+
+enum class JitenStatusAction { MASTER, UNMASTER, NONE }
