@@ -48,10 +48,15 @@ class JitenRepository(
     private val deckRevision = AtomicLong(0)
     private val syncMutex = Mutex()
     private val _accountChanges = MutableStateFlow(0L)
+    private val _deckChanges = MutableStateFlow(0L)
 
     /** Emits the account generation after every account switch/disconnect so
      *  already-open pages can clear controls bound to the old session. */
     val accountChanges: StateFlow<Long> = _accountChanges.asStateFlow()
+
+    /** Emits the deck revision after every successful deck selection so
+     *  already-open pages can refresh controls gated on deck eligibility. */
+    val deckChanges: StateFlow<Long> = _deckChanges.asStateFlow()
 
     val isConfigured: Boolean
         get() = prefs.jitenApiKey.isNotBlank()
@@ -155,6 +160,7 @@ class JitenRepository(
             prefs.jitenDeckId = deck.userStudyDeckId
             prefs.jitenDeckName = deck.name
             deckRevision.incrementAndGet()
+            _deckChanges.value = deckRevision.get()
             true
         }
 

@@ -256,11 +256,11 @@ class WordDetailJitenSaveTest {
         assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
 
         runBlocking { repo.disconnect().getOrThrow() }
-        gate.complete(Unit)
-        awaitUntil("stale completion clears the save pill") {
+        awaitUntil("account change hides the in-flight save pill") {
             jitenPill.visibility != View.VISIBLE && !jitenPill.isEnabled
         }
-        repeat(5) {
+        gate.complete(Unit)
+        repeat(10) {
             Thread.sleep(5)
             idle()
         }
@@ -346,6 +346,30 @@ class WordDetailJitenSaveTest {
 
         assertNull(ShadowToast.getTextOfLatestToast())
         assertTrue(jitenPill.isEnabled)
+    }
+
+    @Test
+    fun `deck selection after replacement account restores save pill`() {
+        openWord("食べる")
+        assertTrue(jitenPill.isVisible)
+        assertTrue(jitenPill.isEnabled)
+
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        awaitUntil("replacement account resets deck and hides save pill") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+
+        val newSession = runBlocking { repo.session()!! }
+        assertTrue(
+            runBlocking {
+                repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
+            },
+        )
+        awaitUntil("deck selection restores save pill") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
     }
 
     @Test

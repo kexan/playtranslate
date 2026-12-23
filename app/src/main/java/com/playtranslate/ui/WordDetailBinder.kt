@@ -78,6 +78,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -896,12 +897,12 @@ class WordDetailBinder(
                             }
                         }
                     }
-                    // Account changes or disconnects invalidate the save pill
-                    // rendered for the old session: clear it when it is no
-                    // longer eligible, refresh it when it is.
+                    // Account/deck changes or disconnects invalidate the save
+                    // pill rendered for the old session: clear it even while a
+                    // save is in flight, and refresh it when eligible again.
                     scope.launch {
                         try {
-                            repo.accountChanges.collect {
+                            merge(repo.accountChanges, repo.deckChanges).collect {
                                 withContext(Dispatchers.Main) {
                                     if (!ui.isAlive) return@withContext
                                     if (jitenSaveEligible(prefs, sourceLangId, jitenIdentity)) {
@@ -915,7 +916,7 @@ class WordDetailBinder(
                                         if (!saving) {
                                             jitenPill.setLoading(false)
                                         }
-                                    } else if (!saving) {
+                                    } else {
                                         btnAddJiten.isVisible = false
                                         jitenPill.setLoading(false)
                                         btnAddJiten.isEnabled = false
