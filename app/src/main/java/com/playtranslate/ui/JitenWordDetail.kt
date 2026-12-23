@@ -45,9 +45,10 @@ data class JitenChips(
 
 /**
  * Resolve the word's Jiten key and load the display chips for [session].
- * Any non-cancellation failure degrades to empty/partial chips; the account
- * token is re-checked after every suspending step so an account rotation
- * can never render another account's data.
+ * Non-cancellation failures propagate to the single cancellation-aware
+ * boundary in [JitenWordDetail.attach], which degrades to no chips; the
+ * account token is re-checked after every suspending step so an account
+ * rotation can never render another account's data.
  */
 internal suspend fun loadJitenChips(
     repo: JitenRepository,
@@ -55,38 +56,32 @@ internal suspend fun loadJitenChips(
     prefs: Prefs,
     identity: JitenWordIdentity?,
 ): JitenChips {
-    return try {
-        if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
-        val showStatus = prefs.jitenShowStatus
-        val showFrequency = prefs.jitenShowFrequency
-        if (!showStatus && !showFrequency) return JitenChips()
-        val key = repo.resolve(session, identity) ?: return JitenChips()
-        if (!repo.isAccountCurrent(session)) return JitenChips()
+    if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
+    val showStatus = prefs.jitenShowStatus
+    val showFrequency = prefs.jitenShowFrequency
+    if (!showStatus && !showFrequency) return JitenChips()
+    val key = repo.resolve(session, identity) ?: return JitenChips()
+    if (!repo.isAccountCurrent(session)) return JitenChips()
 
-        var kinds: List<JitenStatusKind> = emptyList()
-        var action = JitenStatusAction.NONE
-        if (showStatus) {
-            val snapshot = repo.status(session, key)
-            if (!repo.isAccountCurrent(session)) return JitenChips()
-            kinds = jitenStatusKinds(snapshot?.states, snapshot?.tracked == true)
-            action = if (snapshot?.authoritative == true) {
-                jitenStatusAction(snapshot.states)
-            } else {
-                JitenStatusAction.NONE
-            }
-        }
-
-        var rank: Int? = null
-        if (showFrequency) {
-            rank = repo.frequency(session, key)?.global?.rank?.takeIf { it > 0 }
-        }
+    var kinds: List<JitenStatusKind> = emptyList()
+    var action = JitenStatusAction.NONE
+    if (showStatus) {
+        val snapshot = repo.status(session, key)
         if (!repo.isAccountCurrent(session)) return JitenChips()
-        JitenChips(key = key, status = kinds, action = action, frequencyRank = rank)
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        JitenChips()
+        kinds = jitenStatusKinds(snapshot?.states, snapshot?.tracked == true)
+        action = if (snapshot?.authoritative == true) {
+            jitenStatusAction(snapshot.states)
+        } else {
+            JitenStatusAction.NONE
+        }
     }
+
+    var rank: Int? = null
+    if (showFrequency) {
+        rank = repo.frequency(session, key)?.global?.rank?.takeIf { it > 0 }
+    }
+    if (!repo.isAccountCurrent(session)) return JitenChips()
+    return JitenChips(key = key, status = kinds, action = action, frequencyRank = rank)
 }
 
 object JitenWordDetail {
