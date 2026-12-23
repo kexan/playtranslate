@@ -109,11 +109,19 @@ object JitenWordDetail {
         if (sourceLangId != SourceLangId.JA || identity == null) return
 
         scope.launch {
-            val session = repository.session() ?: return@launch
-            val chips = withContext(Dispatchers.IO) {
-                loadJitenChips(repository, session, prefs, identity)
+            val loaded = try {
+                val session = repository.session() ?: return@launch
+                val chips = withContext(Dispatchers.IO) {
+                    loadJitenChips(repository, session, prefs, identity)
+                }
+                if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
+                session to chips
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@launch
             }
-            if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
+            val (session, chips) = loaded
             withContext(Dispatchers.Main) {
                 if (!isAlive() || !repository.isAccountCurrent(session)) return@withContext
                 removeJitenChips(badgeRow)

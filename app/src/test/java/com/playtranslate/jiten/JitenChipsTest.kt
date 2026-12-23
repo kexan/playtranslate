@@ -15,6 +15,7 @@ import com.playtranslate.ui.JitenChips
 import com.playtranslate.ui.JitenWordDetail
 import com.playtranslate.ui.loadJitenChips
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -280,6 +281,40 @@ class JitenChipsTest {
         val chips = withTimeout(5_000) { job.await() }
 
         assertEquals(JitenChips(), chips)
+    }
+
+    @Test
+    fun `attach with corrupted deck preference completes without throwing and renders no chips`() {
+        configure()
+        sp().edit().putString("jiten_deck_id", "not-an-int").commit()
+        val pillRow = themedPillRow()
+        var failure: Throwable? = null
+        val scope = CoroutineScope(
+            SupervisorJob() + Dispatchers.Main.immediate +
+                CoroutineExceptionHandler { _, e -> failure = e },
+        )
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            awaitUntil("attach coroutine done with corrupted deck preference") {
+                scope.coroutineContext[Job]!!.children.none { it.isActive }
+            }
+            assertNull("corrupted session load must not throw", failure)
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
+            assertTrue(transport.calls.isEmpty())
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
