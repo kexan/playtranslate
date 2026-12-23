@@ -523,12 +523,12 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 result.onFailure { error -> error.cancellationOrNull()?.let { throw it } }
                 if (!isAlive) return@launch
                 val stats = withContext(Dispatchers.IO) { repo.syncStats(session) }
-                    ?: return@launch
                 currentSession = repo.session()
                 if (!session.sameAccountAs(currentSession)) {
                     syncDisplay = null
                     return@launch
                 }
+                if (stats == null) return@launch
                 syncDisplay = SyncDisplay(
                     session = session,
                     trackedCount = stats.trackedCount,

@@ -245,6 +245,54 @@ class JitenSettingsActivityTest {
     }
 
     @Test
+    fun `account change during sync with null stats clears prior account display`() {
+        prefs.jitenApiKey = "ak_A"
+        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        val syncBase = CompletableDeferred<Unit>()
+        val syncGate = SignalingGate(syncBase)
+        transport.respondDelayed(200, trackedBody(JitenKey(3, 0)), syncGate)
+        transport.respond(200, """{"mastered":0}""")
+
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
+        await("account A sync display") {
+            transport.calls.size == 1 &&
+                syncRow.isEnabled &&
+                allViews(root).filterIsInstance<TextView>().any {
+                    it.text.toString().startsWith("2 words tracked")
+                }
+        }
+        val aDoneText = allViews(root).filterIsInstance<TextView>()
+            .single { it.text.toString().startsWith("2 words tracked") }
+            .text.toString()
+
+        syncRow.performClick()
+        await("account A manual sync in flight") { syncGate.awaited.isCompleted }
+        assertEquals(2, transport.calls.size)
+
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        idle()
+        syncBase.complete(Unit)
+        await("manual sync settled after account change") { syncRow.isEnabled }
+
+        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertEquals("ak_B", prefs.jitenApiKey)
+        assertFalse(
+            "stale account count/time must not remain after null sync stats",
+            texts.any { it == aDoneText },
+        )
+        assertFalse(
+            "stale account failure must not appear after null sync stats",
+            texts.any { it == ctx.getString(R.string.jiten_settings_sync_failed) },
+        )
+        assertTrue(
+            "new account shows its own never-synced state",
+            texts.any { it == ctx.getString(R.string.jiten_settings_sync_never) },
+        )
+    }
+
+    @Test
     fun `failed disconnect surfaces storage error and keeps the account connected`() {
         prefs.jitenApiKey = "ak_A"
         prefs.jitenDeckId = 9
@@ -273,5 +321,13 @@ class JitenSettingsActivityTest {
         assertEquals(9, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
         assertTrue(runBlocking { repo.session() != null })
+    }
+
+    /** Find the clickable row containing [label]. */
+    private fun rowFor(label: String, root: View): View {
+        val title = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == label }
+        var current: View? = title
+        while (current != null && !current.isClickable) current = current.parent as? View
+        return requireNotNull(current) { "no clickable row for $label" }
     }
 }
