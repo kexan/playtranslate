@@ -372,8 +372,10 @@ class DragLookupController(
         // stands behind this lens, so the alert is raised here, where the
         // lens's other alerts show; the lens has dismissed itself first.
         magnifier.onExplainNeedsModel = { showAskNeedsLlm(alertTarget) }
-        magnifier.onJitenAdd = { secondary -> requestJitenAdd(secondary) }
-        magnifier.onJitenReview = { secondary, rating -> requestJitenReview(secondary, rating) }
+        magnifier.onJitenAddWithBinding = { secondary, binding -> requestJitenAdd(secondary, binding) }
+        magnifier.onJitenReviewWithBinding = { secondary, rating, binding ->
+            requestJitenReview(secondary, rating, binding)
+        }
         magnifier.onJitenBindingValid = { binding -> isJitenBindingCurrent(binding) }
         observeJitenChanges()
     }
@@ -2219,6 +2221,30 @@ class DragLookupController(
         return status
     }
 
+    /** Force a live status lookup for an Add tap, ignoring any cached
+     *  snapshot: only a fresh authoritative answer can authorize a write. */
+    private suspend fun fetchFreshJitenStatus(
+        session: JitenSession,
+        identity: JitenWordIdentity,
+        epoch: Long,
+    ): JitenResolvedStatus? {
+        jitenLoadJobs.remove(identity)?.cancel()
+        bumpJitenIdentity(identity)
+        val version = jitenVersionOf(identity)
+        val result = try {
+            withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Jiten fresh status lookup failed: ${t.javaClass.simpleName}")
+            null
+        }
+        if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
+        val status = result?.getOrNull()
+        if (jitenVersionOf(identity) == version) jitenStatuses[identity] = status
+        return status
+    }
+
     private fun updateJitenStatus(identity: JitenWordIdentity, status: JitenResolvedStatus?) {
         jitenLoadJobs.remove(identity)?.cancel()
         bumpJitenIdentity(identity)
@@ -2244,14 +2270,14 @@ class DragLookupController(
         }
     }
 
-    private fun requestJitenAdd(secondary: Int?) {
+    private fun requestJitenAdd(secondary: Int?, binding: JitenActionBinding) {
         val popup = popupForSecondary(secondary) ?: return
         val identity = popup.jitenIdentity() ?: return
+        val deckRevision = binding.deckRevision ?: return
+        val accountGeneration = binding.accountGeneration
         // Captured at tap time: a later lookup must not change the sentence
-        // this save carries, and the account/deck generation binds the write.
+        // this save carries, and the rendered binding fixes the account/deck.
         val sentence = currentSentence?.text
-        val accountGeneration = jitenRepo.currentAccountGeneration()
-        val deckRevision = jitenRepo.currentDeckRevision()
         if (!jitenBusy.add(identity)) return
         val epoch = jitenEpoch
         scope.launch {
@@ -2264,23 +2290,26 @@ class DragLookupController(
                 val session = jitenSession()
                 if (session == null ||
                     session.generation != accountGeneration ||
+                    session.deckRevision != deckRevision ||
                     jitenRepo.currentAccountGeneration() != accountGeneration ||
                     jitenRepo.currentDeckRevision() != deckRevision
                 ) {
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
                 }
-                val status = ensureJitenStatus(session, identity, epoch)
+                val status = fetchFreshJitenStatus(session, identity, epoch)
+                republishIfJitenChanged()
                 val currentPrefs = jitenPrefState()
-                if (status == null ||
+                val bindingCurrent = jitenEpoch == epoch &&
+                    jitenRepo.currentAccountGeneration() == accountGeneration &&
+                    jitenRepo.currentDeckRevision() == deckRevision &&
+                    isJitenAccountCurrent(session)
+                if (!bindingCurrent ||
+                    status == null ||
                     !jitenAuthoritativelyAbsent(status) ||
                     currentPrefs == null ||
                     !currentPrefs.configured ||
-                    !currentPrefs.deckSelected ||
-                    jitenEpoch != epoch ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    jitenRepo.currentDeckRevision() != deckRevision ||
-                    !isJitenAccountCurrent(session)
+                    !currentPrefs.deckSelected
                 ) {
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
@@ -2293,9 +2322,10 @@ class DragLookupController(
                     Log.w(TAG, "Jiten save failed: ${t.javaClass.simpleName}")
                     JitenSaveOutcome.Failed
                 }
+                // Only the account invalidates a completed save; a deck switch
+                // after acceptance must not turn a successful Add into a failure.
                 if (jitenEpoch != epoch ||
                     jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    jitenRepo.currentDeckRevision() != deckRevision ||
                     !isJitenAccountCurrent(session)
                 ) {
                     showJitenToast(R.string.jiten_save_failed)
@@ -2314,11 +2344,12 @@ class DragLookupController(
                         Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
                         null
                     }
+                    // Refresh membership/highlight for the same account even if
+                    // the deck changed after the Add was accepted.
                     if (jitenEpoch != epoch ||
                         jitenRepo.currentAccountGeneration() != accountGeneration ||
                         !isJitenAccountCurrent(session)
                     ) {
-                        showJitenToast(R.string.jiten_save_failed)
                         return@launch
                     }
                     if (jitenVersionOf(identity) != version) return@launch
@@ -2343,10 +2374,10 @@ class DragLookupController(
         }
     }
 
-    private fun requestJitenReview(secondary: Int?, rating: JitenReviewRating) {
+    private fun requestJitenReview(secondary: Int?, rating: JitenReviewRating, binding: JitenActionBinding) {
         val popup = popupForSecondary(secondary) ?: return
         val identity = popup.jitenIdentity() ?: return
-        val accountGeneration = jitenRepo.currentAccountGeneration()
+        val accountGeneration = binding.accountGeneration
         if (!jitenBusy.add(identity)) return
         val epoch = jitenEpoch
         scope.launch {

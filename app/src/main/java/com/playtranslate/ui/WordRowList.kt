@@ -133,9 +133,16 @@ internal class WordRowList<T>(
         /** A row's Save-to-Jiten button was tapped ([DefAction.JITEN_ADD]). */
         fun onJitenAdd(row: T) {}
 
+        /** A rendered Save-to-Jiten button was tapped with its exact [binding]. */
+        fun onJitenAdd(row: T, binding: JitenActionBinding?) = onJitenAdd(row)
+
         /** A row's two-point review button was tapped ([DefAction.JITEN_AGAIN]
          *  or [DefAction.JITEN_GOOD]). */
         fun onJitenReview(row: T, rating: JitenReviewRating) {}
+
+        /** A rendered review button was tapped with its exact [binding]. */
+        fun onJitenReview(row: T, rating: JitenReviewRating, binding: JitenActionBinding?) =
+            onJitenReview(row, rating)
 
         /** Whether a rendered Jiten action's account/deck [binding] is still
          *  live; false rejects a queued action from an older render before
@@ -344,9 +351,9 @@ internal class WordRowList<T>(
             if (binding != null && !host.jitenBindingCurrent(binding)) return
             host.onInteraction()
             when (jiten.kind) {
-                DefAction.JitenKind.ADD -> host.onJitenAdd(state)
-                DefAction.JitenKind.AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN)
-                DefAction.JitenKind.GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD)
+                DefAction.JitenKind.ADD -> host.onJitenAdd(state, binding)
+                DefAction.JitenKind.AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN, binding)
+                DefAction.JitenKind.GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD, binding)
             }
             return
         }

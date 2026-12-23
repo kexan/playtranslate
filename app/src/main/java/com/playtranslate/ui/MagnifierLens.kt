@@ -382,6 +382,12 @@ class MagnifierLens(
     /** Fires when a row's Jiten review button is tapped with its FSRS
      *  grade, for the same row as [onJitenAdd]. */
     var onJitenReview: ((secondary: Int?, rating: JitenReviewRating) -> Unit)? = null
+    /** Bound variants receiving the exact account/deck binding the action was
+     *  rendered under. The controller uses these so a queued tap cannot be
+     *  rebound to a replacement account or deck; hosts with no binding use
+     *  [onJitenAdd] / [onJitenReview]. */
+    var onJitenAddWithBinding: ((secondary: Int?, binding: JitenActionBinding) -> Unit)? = null
+    var onJitenReviewWithBinding: ((secondary: Int?, rating: JitenReviewRating, binding: JitenActionBinding) -> Unit)? = null
     /** Whether a rendered Jiten action's account/deck binding is still live;
      *  false drops a queued action from a stale render before dispatch. Null
      *  (the default for component hosts) accepts every bound action. */
@@ -1092,8 +1098,14 @@ class MagnifierLens(
             onLoadMoreTap = { onLoadMoreTap?.invoke() },
             onAnkiTap = { i -> onAnkiTap?.invoke(i) },
             onAnkiLongPress = { i -> onAnkiLongPress?.invoke(i) },
-            onJitenAdd = { i -> onJitenAdd?.invoke(i) },
-            onJitenReview = { i, rating -> onJitenReview?.invoke(i, rating) },
+            onJitenAdd = { i, binding ->
+                val bound = onJitenAddWithBinding
+                if (binding != null && bound != null) bound(i, binding) else onJitenAdd?.invoke(i)
+            },
+            onJitenReview = { i, rating, binding ->
+                val bound = onJitenReviewWithBinding
+                if (binding != null && bound != null) bound(i, rating, binding) else onJitenReview?.invoke(i, rating)
+            },
             onJitenBindingValid = { binding -> onJitenBindingValid?.invoke(binding) ?: true },
             onSpeak = { i -> onSpeak?.invoke(i) },
             onExplainNeedsModel = {
@@ -1371,8 +1383,8 @@ class MagnifierLens(
         private val onAnkiTap: (Int?) -> Unit,
         private val onAnkiLongPress: (Int?) -> Unit,
         /** A row's Jiten actions for the tapped unit (null) or secondary. */
-        private val onJitenAdd: (Int?) -> Unit,
-        private val onJitenReview: (Int?, JitenReviewRating) -> Unit,
+        private val onJitenAdd: (Int?, JitenActionBinding?) -> Unit,
+        private val onJitenReview: (Int?, JitenReviewRating, JitenActionBinding?) -> Unit,
         private val onJitenBindingValid: (JitenActionBinding) -> Boolean,
         /** Speaks a row's word, returning when it is done. */
         private val onSpeak: suspend (Int?) -> Unit,
@@ -1718,9 +1730,10 @@ class MagnifierLens(
                     fireReferenceTap(row.secondary, term, reading)
                 override fun onTrailing(row: LensItem, shown: DefRow.Trailing) = onAnkiTap(row.secondary)
                 override fun onTrailingHold(row: LensItem) = onAnkiLongPress(row.secondary)
-                override fun onJitenAdd(row: LensItem) = this@LensView.onJitenAdd(row.secondary)
-                override fun onJitenReview(row: LensItem, rating: JitenReviewRating) =
-                    this@LensView.onJitenReview(row.secondary, rating)
+                override fun onJitenAdd(row: LensItem, binding: JitenActionBinding?) =
+                    this@LensView.onJitenAdd(row.secondary, binding)
+                override fun onJitenReview(row: LensItem, rating: JitenReviewRating, binding: JitenActionBinding?) =
+                    this@LensView.onJitenReview(row.secondary, rating, binding)
                 override fun jitenBindingCurrent(binding: JitenActionBinding): Boolean =
                     this@LensView.onJitenBindingValid(binding)
                 override suspend fun speak(row: LensItem) = onSpeak(row.secondary)
