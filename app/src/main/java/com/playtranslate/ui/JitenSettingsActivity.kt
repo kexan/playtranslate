@@ -34,7 +34,6 @@ import com.playtranslate.themeColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -67,7 +66,6 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
 
     private var syncJob: Job? = null
     private var connectJob: Job? = null
-    private var disconnectJob: Job? = null
     private var syncInFlight = false
     private var connectInFlight = false
     private var disconnectInFlight = false
@@ -438,7 +436,7 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         syncJob = null
         disconnectInFlight = true
         render()
-        disconnectJob = lifecycleScope.launch {
+        lifecycleScope.launch {
             try {
                 val result = withContext(Dispatchers.IO) { repo.disconnect() }
                 val error = result.exceptionOrNull()
@@ -523,13 +521,11 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 if (isAlive) render()
                 val result = withContext(Dispatchers.IO) { repo.syncKnown(session) }
                 result.onFailure { error -> error.cancellationOrNull()?.let { throw it } }
-                if (!isAlive || !repo.isAccountCurrent(session)) return@launch
+                if (!isAlive) return@launch
                 val stats = withContext(Dispatchers.IO) { repo.syncStats(session) }
                     ?: return@launch
-                if (!isAlive || !repo.isAccountCurrent(session)) return@launch
-                val latest = repo.session()
-                currentSession = latest
-                if (!session.sameAccountAs(latest)) {
+                currentSession = repo.session()
+                if (!session.sameAccountAs(currentSession)) {
                     syncDisplay = null
                     return@launch
                 }
@@ -541,17 +537,6 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
                 )
             } finally {
                 syncInFlight = false
-                // Even a stale or cancelled completion must reconcile the
-                // session before rendering, so it can never paint the old
-                // account's stats/failure over the current account.
-                withContext(NonCancellable) {
-                    val latest = repo.session()
-                    currentSession = latest
-                    val display = syncDisplay
-                    if (display != null && !display.session.sameAccountAs(latest)) {
-                        syncDisplay = null
-                    }
-                }
                 if (isAlive) render()
             }
         }

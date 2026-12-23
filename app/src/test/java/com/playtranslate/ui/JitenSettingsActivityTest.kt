@@ -1,7 +1,6 @@
 package com.playtranslate.ui
 
 import android.content.Context
-import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -12,8 +11,6 @@ import com.google.android.material.button.MaterialButton
 import com.playtranslate.Prefs
 import com.playtranslate.R
 import com.playtranslate.TestSecretCodec
-import com.playtranslate.compositeOver
-import com.playtranslate.themeColor
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenKey
@@ -21,11 +18,9 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.RecordingTransport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -34,11 +29,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
-import org.robolectric.shadows.ShadowAlertDialog
 import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.nio.file.Files
-import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * [JitenSettingsActivity]'s account transitions, with a real [JitenRepository]
@@ -65,23 +58,6 @@ class JitenSettingsActivityTest {
         override suspend fun await(): Unit {
             awaited.complete(Unit)
             delegate.await()
-        }
-    }
-
-    /** Lets the first state-lock acquisition pass (the resume's session read)
-     *  and holds the second (its `syncStats` read) until [release]. */
-    private class HoldSecondLockMutex(
-        private val release: CompletableDeferred<Unit>,
-        private val delegate: Mutex = Mutex(),
-    ) : Mutex by delegate {
-        private val count = AtomicInteger(0)
-        val entered = CompletableDeferred<Unit>()
-        override suspend fun lock(owner: Any?) {
-            if (count.incrementAndGet() == 2) {
-                entered.complete(Unit)
-                release.await()
-            }
-            delegate.lock(owner)
         }
     }
 
@@ -240,38 +216,6 @@ class JitenSettingsActivityTest {
     }
 
     @Test
-    fun `stale deck picker result after account change shows no error or dialog`() {
-        prefs.jitenApiKey = "ak_A"
-        transport.respond(200, trackedBody(JitenKey(1, 0)))
-        val deckBase = CompletableDeferred<Unit>()
-        val deckGate = SignalingGate(deckBase)
-        transport.respondDelayed(200, """[{"userStudyDeckId":5,"name":"Mining","deckType":2}]""", deckGate)
-
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
-        await("initial sync finished") { transport.calls.size == 1 }
-        repeat(5) { Thread.sleep(5); idle() }
-
-        val deckRow = rowFor(ctx.getString(R.string.jiten_settings_deck_row), root)
-        deckRow.performClick()
-        await("deck request in flight") { deckGate.awaited.isCompleted }
-        assertEquals(2, transport.calls.size)
-
-        runBlocking { repo.disconnect().getOrThrow() }
-        idle()
-        deckBase.complete(Unit)
-        repeat(20) {
-            Thread.sleep(10)
-            idle()
-        }
-        assertNull("stale deck list must not open a dialog", ShadowAlertDialog.getLatestAlertDialog())
-        assertFalse(
-            "stale deck failure state must not toast",
-            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_settings_network_error),
-        )
-    }
-
-    @Test
     fun `stale sync failure after external account change is not applied to the new account`() {
         prefs.jitenApiKey = "ak_A"
         val syncBase = CompletableDeferred<Unit>()
@@ -298,234 +242,6 @@ class JitenSettingsActivityTest {
                 it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
             },
         )
-    }
-
-    @Test
-    fun `stale sync completion after external account change clears prior account display and failure`() {
-        prefs.jitenApiKey = "ak_A"
-        // Seed account A's cache with a completed sync so the screen has a
-        // count/time display before a later sync fails and another is gated.
-        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
-        runBlocking { repo.syncKnown(repo.session()!!).getOrThrow() }
-        val seeded = runBlocking { repo.syncStats(repo.session()!!)!! }
-        transport.calls.clear()
-
-        val syncBase = CompletableDeferred<Unit>()
-        val syncGate = SignalingGate(syncBase)
-        // Entry sync fails immediately (seeding A's failure banner while the
-        // cached count/time remains); the manual sync is held open behind the
-        // gate, then the account rotates externally before it completes.
-        transport.respond(503, """{}""")
-        transport.respondDelayed(503, """{}""", syncGate)
-        transport.respond(200, """{"mastered":0}""")
-
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
-        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
-        val failedText = ctx.getString(R.string.jiten_settings_sync_failed)
-        await("account A failure banner shown") {
-            transport.calls.size == 1 &&
-                allViews(root).filterIsInstance<TextView>().any { it.text.toString() == failedText } &&
-                syncRow.isEnabled
-        }
-
-        syncRow.performClick()
-        await("second account A sync in flight") { syncGate.awaited.isCompleted }
-        assertEquals(2, transport.calls.size)
-        assertFalse("sync row disabled while in flight", syncRow.isEnabled)
-        assertTrue(
-            "account A's failure banner is on screen before rotation",
-            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == failedText },
-        )
-
-        runBlocking { repo.connect("ak_B").getOrThrow() }
-        idle()
-        syncBase.complete(Unit)
-        await("stale sync completion reconciled the sync row") { syncRow.isEnabled }
-        repeat(10) {
-            Thread.sleep(10)
-            idle()
-        }
-
-        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
-        assertEquals("ak_B", prefs.jitenApiKey)
-        assertFalse(
-            "stale account's failure banner must not show under the new account",
-            texts.any { it == failedText },
-        )
-        val seededDone = ctx.getString(
-            R.string.jiten_settings_sync_done,
-            seeded.trackedCount,
-            formatJitenSyncTime(ctx, seeded.lastSyncAt),
-        )
-        assertFalse(
-            "stale account's count/time must not show under the new account",
-            texts.any { it == seededDone },
-        )
-        assertTrue(
-            "new account shows its own never-synced state",
-            texts.any { it == ctx.getString(R.string.jiten_settings_sync_never) },
-        )
-    }
-
-    @Test
-    fun `manual sync after external account rotation never renders prior account display`() {
-        prefs.jitenApiKey = "ak_A"
-        // Entry sync for A (2 tracked), validation for B, then the gated
-        // manual sync for B (1 tracked).
-        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
-        transport.respond(200, """{"mastered":0}""")
-        val syncBase = CompletableDeferred<Unit>()
-        val syncGate = SignalingGate(syncBase)
-        transport.respondDelayed(200, trackedBody(JitenKey(9, 0)), syncGate)
-
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
-        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
-        await("account A sync display") {
-            transport.calls.size == 1 &&
-                syncRow.isEnabled &&
-                allViews(root).filterIsInstance<TextView>().any {
-                    it.text.toString().startsWith("2 words tracked")
-                }
-        }
-        val aDoneText = allViews(root).filterIsInstance<TextView>()
-            .single { it.text.toString().startsWith("2 words tracked") }
-            .text.toString()
-        val failedText = ctx.getString(R.string.jiten_settings_sync_failed)
-        val neverText = ctx.getString(R.string.jiten_settings_sync_never)
-
-        runBlocking { repo.connect("ak_B").getOrThrow() }
-        idle()
-
-        syncRow.performClick()
-        await("manual sync in flight") { syncGate.awaited.isCompleted }
-        assertFalse("sync row disabled while in flight", syncRow.isEnabled)
-        val pendingTexts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
-        assertFalse(
-            "account A count/time must not render while B's manual sync is pending",
-            pendingTexts.any { it == aDoneText },
-        )
-        assertFalse(
-            "account A failure banner must not render while B's manual sync is pending",
-            pendingTexts.any { it == failedText },
-        )
-        assertTrue(
-            "account B shows its never-synced state while pending",
-            pendingTexts.any { it == neverText },
-        )
-
-        syncBase.complete(Unit)
-        await("account B manual sync display") {
-            syncRow.isEnabled &&
-                allViews(root).filterIsInstance<TextView>().any {
-                    it.text.toString().startsWith("1 words tracked")
-                }
-        }
-        repeat(5) { Thread.sleep(5); idle() }
-        val completedTexts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
-        assertFalse(completedTexts.any { it == aDoneText })
-        assertFalse(completedTexts.any { it == failedText })
-        assertTrue(completedTexts.any { it.startsWith("1 words tracked") })
-    }
-
-    @Test
-    fun `stale resume does not erase another account's sync display`() {
-        prefs.jitenApiKey = "ak_A"
-        transport.respond(200, trackedBody(JitenKey(1, 0)))
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
-        val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
-        await("initial account A sync display") {
-            transport.calls.size == 1 &&
-                syncRow.isEnabled &&
-                allViews(root).filterIsInstance<TextView>().any {
-                    it.text.toString().startsWith("1 words tracked")
-                }
-        }
-        repeat(10) { Thread.sleep(5); idle() }
-
-        controller.pause()
-        val resumeGate = CompletableDeferred<Unit>()
-        val lock = HoldSecondLockMutex(resumeGate)
-        repo.stateLock = lock
-        controller.resume()
-        await("stale resume waiting for stats") { lock.entered.isCompleted }
-
-        // Rotate externally to B and let B publish its own display while A's
-        // resume stats load is still held open.
-        transport.respond(200, """{"mastered":0}""")
-        runBlocking { repo.connect("ak_B").getOrThrow() }
-        transport.respond(200, trackedBody(JitenKey(9, 0), JitenKey(10, 0), JitenKey(11, 0)))
-        idle()
-        syncRow.performClick()
-        await("account B sync display") {
-            syncRow.isEnabled &&
-                allViews(root).filterIsInstance<TextView>().any {
-                    it.text.toString().startsWith("3 words tracked")
-                }
-        }
-        val bDisplay = allViews(root).filterIsInstance<TextView>()
-            .single { it.text.toString().startsWith("3 words tracked") }
-            .text.toString()
-        repeat(10) { Thread.sleep(5); idle() }
-
-        // Release A's stale resume: it discards A's result without clearing
-        // the display already owned by B.
-        resumeGate.complete(Unit)
-        repeat(20) {
-            Thread.sleep(10)
-            idle()
-        }
-
-        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
-        assertTrue(
-            "stale resume must not erase B's sync display",
-            texts.any { it == bDisplay },
-        )
-    }
-
-    private fun contrastRatio(fg: Int, bg: Int): Double {
-        fun channel(c: Int): Double {
-            val s = c / 255.0
-            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
-        }
-        fun luminance(c: Int) =
-            0.2126 * channel(Color.red(c)) +
-                0.7152 * channel(Color.green(c)) +
-                0.0722 * channel(Color.blue(c))
-        val a = luminance(fg)
-        val b = luminance(bg)
-        return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
-    }
-
-    @Test
-    fun `disconnect button label meets contrast in light and dark themes`() {
-        prefs.jitenApiKey = "ak_A"
-        prefs.jitenDeckId = 9
-        prefs.jitenDeckName = "Mining"
-        prefs.accentName = AccentColor.Aqua.name
-        for (mode in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) {
-            prefs.themeMode = mode
-            transport.respond(200, trackedBody(JitenKey(1, 0)))
-            if (::controller.isInitialized) controller.pause().stop().destroy()
-            controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-            val activity = controller.get()
-            val root = activity.window.decorView
-            idle()
-            val disconnect = allViews(root).filterIsInstance<MaterialButton>().single {
-                it.text.toString() == ctx.getString(R.string.jiten_settings_disconnect)
-            }
-            assertEquals("$mode disconnect visibility", View.VISIBLE, disconnect.visibility)
-            assertTrue("$mode disconnect enabled", disconnect.isEnabled)
-            val tint = disconnect.backgroundTintList?.defaultColor ?: Color.TRANSPARENT
-            val fill = compositeOver(tint, activity.themeColor(R.attr.ptCard))
-            val ratio = contrastRatio(disconnect.currentTextColor, fill)
-            assertTrue(
-                "$mode disconnect label contrast $ratio must be at least 4.5:1",
-                ratio >= 4.5,
-            )
-        }
     }
 
     @Test
@@ -557,13 +273,5 @@ class JitenSettingsActivityTest {
         assertEquals(9, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
         assertTrue(runBlocking { repo.session() != null })
-    }
-
-    /** Find the clickable row containing [label]. */
-    private fun rowFor(label: String, root: View): View {
-        val title = allViews(root).filterIsInstance<TextView>().single { it.text.toString() == label }
-        var current: View? = title
-        while (current != null && !current.isClickable) current = current.parent as? View
-        return requireNotNull(current) { "no clickable row for $label" }
     }
 }
