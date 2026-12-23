@@ -76,6 +76,85 @@
 
             </com.google.android.material.card.MaterialCardView>
 
+            <include
+                android:id="@+id/headerWordHighlighting"
+                layout="@layout/settings_group_header" />
+
+            <!-- Global word-highlighting options: not Jiten-specific, applied
+                 everywhere words get highlighted. Switches and marker tiles
+                 write prefs immediately; no Activity recreate is needed. -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/cardWordHighlighting"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:cardBackgroundColor="?attr/ptCard"
+                app:cardCornerRadius="@dimen/pt_radius"
+                app:cardElevation="0dp"
+                app:strokeColor="?attr/ptDivider"
+                app:strokeWidth="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvHighlightingSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/pt_row_h_padding"
+                        android:paddingTop="12dp"
+                        android:paddingEnd="@dimen/pt_row_h_padding"
+                        android:paddingBottom="10dp"
+                        android:text="@string/appearance_highlighting_summary"
+                        style="@style/Text.PT.RowSubtitle" />
+
+                    <include layout="@layout/settings_row_divider" />
+
+                    <include
+                        android:id="@+id/rowHighlightGameScreen"
+                        layout="@layout/settings_row_switch" />
+
+                    <include layout="@layout/settings_row_divider" />
+
+                    <include
+                        android:id="@+id/rowHighlightSourceText"
+                        layout="@layout/settings_row_switch" />
+
+                    <include layout="@layout/settings_row_divider" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/pt_row_h_padding"
+                        android:paddingTop="14dp"
+                        android:paddingEnd="@dimen/pt_row_h_padding"
+                        android:text="@string/appearance_marker_style"
+                        style="@style/Text.PT.RowTitle" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:paddingStart="@dimen/pt_row_h_padding"
+                        android:paddingTop="2dp"
+                        android:paddingEnd="@dimen/pt_row_h_padding"
+                        android:text="@string/appearance_marker_style_summary"
+                        style="@style/Text.PT.RowSubtitle" />
+
+                    <LinearLayout
+                        android:id="@+id/llMarkerStylePicker"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:paddingStart="@dimen/pt_row_h_padding"
+                        android:paddingTop="10dp"
+                        android:paddingEnd="@dimen/pt_row_h_padding"
+                        android:paddingBottom="14dp" />
+
+                </LinearLayout>
+
+            </com.google.android.material.card.MaterialCardView>
+
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
 

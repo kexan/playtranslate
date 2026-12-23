@@ -17,19 +17,25 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.playtranslate.R
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.themeColor
 import kotlinx.coroutines.launch
 
 /**
- * Appearance sub-page: theme-mode (System/Dark/Light) + accent-color pickers.
+ * Appearance sub-page: theme-mode (System/Dark/Light) + accent-color pickers,
+ * plus global word-highlighting options (game-screen/source-text switches and
+ * the Definitions Boxes/Underline marker style).
  *
  * Renders from [AppearanceViewModel.state] (Prefs is the source of truth). A
- * selection writes the pref via the VM and `recreate()`s this Activity so
- * `applyTheme` re-resolves the palette + accent for a live preview — the same
- * recreate-per-change behavior the old inline pickers drove on MainActivity.
- * MainActivity, sitting behind this page, re-applies on its next onResume by
- * diffing the theme/accent prefs.
+ * theme/accent selection writes the pref via the VM and `recreate()`s this
+ * Activity so `applyTheme` re-resolves the palette + accent for a live preview
+ * — the same recreate-per-change behavior the old inline pickers drove on
+ * MainActivity. MainActivity, sitting behind this page, re-applies on its next
+ * onResume by diffing the theme/accent prefs. The word-highlighting controls
+ * do not affect the palette, so they write prefs and update in place without
+ * recreating the Activity.
  */
 class AppearanceSettingsActivity : SettingsSubPageActivity() {
 
@@ -37,17 +43,83 @@ class AppearanceSettingsActivity : SettingsSubPageActivity() {
 
     private val vm: AppearanceViewModel by viewModels()
 
+    private lateinit var highlightGameSwitch: MaterialSwitch
+    private lateinit var highlightSourceSwitch: MaterialSwitch
+    private val markerStyleTiles = linkedMapOf<WordMarkerStyle, View>()
+    private var updatingHighlightSwitches = false
+
     override fun onContentCreated(savedInstanceState: Bundle?) {
         val themeContainer = findViewById<LinearLayout>(R.id.llThemeModePicker)
         val accentContainer = findViewById<WrappingLinearLayout>(R.id.llAccentPicker)
+        val markerContainer = findViewById<LinearLayout>(R.id.llMarkerStylePicker)
+        findViewById<View>(R.id.headerWordHighlighting)
+            .findViewById<TextView>(R.id.tvGroupTitle).text =
+            getString(R.string.appearance_highlighting_header)
+        configureHighlightRows()
+        val initial = vm.state.value
+        buildMarkerStylePicker(markerContainer, initial.wordMarkerStyle)
+
+        var lastThemeMode: ThemeMode? = null
+        var lastAccent: AccentColor? = null
+        var lastMarkerStyle: WordMarkerStyle = initial.wordMarkerStyle
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 vm.state.collect { state ->
-                    buildThemeModePicker(themeContainer, state.themeMode)
-                    buildAccentPicker(accentContainer, state.accent)
+                    if (state.themeMode != lastThemeMode) {
+                        buildThemeModePicker(themeContainer, state.themeMode)
+                        lastThemeMode = state.themeMode
+                    }
+                    if (state.accent != lastAccent) {
+                        buildAccentPicker(accentContainer, state.accent)
+                        lastAccent = state.accent
+                    }
+                    renderHighlightSwitches(state)
+                    if (state.wordMarkerStyle != lastMarkerStyle) {
+                        updateMarkerStyleSelection(state.wordMarkerStyle)
+                        lastMarkerStyle = state.wordMarkerStyle
+                    }
                 }
             }
         }
+    }
+
+    private fun configureHighlightRows() {
+        val initial = vm.state.value
+
+        val gameRow = findViewById<View>(R.id.rowHighlightGameScreen)
+        gameRow.findViewById<TextView>(R.id.tvRowTitle).text =
+            getString(R.string.appearance_highlight_game_screen)
+        gameRow.findViewById<TextView>(R.id.tvRowSubtitle).apply {
+            text = getString(R.string.appearance_highlight_game_screen_summary)
+            visibility = View.VISIBLE
+        }
+        highlightGameSwitch = gameRow.findViewById(R.id.switchRowToggle)
+        highlightGameSwitch.isChecked = initial.jitenHighlightOverlay
+        highlightGameSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updatingHighlightSwitches) vm.setJitenHighlightOverlay(checked)
+        }
+        gameRow.setOnClickListener { highlightGameSwitch.toggle() }
+
+        val sourceRow = findViewById<View>(R.id.rowHighlightSourceText)
+        sourceRow.findViewById<TextView>(R.id.tvRowTitle).text =
+            getString(R.string.appearance_highlight_source_text)
+        sourceRow.findViewById<TextView>(R.id.tvRowSubtitle).apply {
+            text = getString(R.string.appearance_highlight_source_text_summary)
+            visibility = View.VISIBLE
+        }
+        highlightSourceSwitch = sourceRow.findViewById(R.id.switchRowToggle)
+        highlightSourceSwitch.isChecked = initial.jitenHighlightSource
+        highlightSourceSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!updatingHighlightSwitches) vm.setJitenHighlightSource(checked)
+        }
+        sourceRow.setOnClickListener { highlightSourceSwitch.toggle() }
+    }
+
+    private fun renderHighlightSwitches(state: AppearanceUiState) {
+        updatingHighlightSwitches = true
+        highlightGameSwitch.isChecked = state.jitenHighlightOverlay
+        highlightSourceSwitch.isChecked = state.jitenHighlightSource
+        updatingHighlightSwitches = false
     }
 
     private fun onThemeModeSelected(mode: ThemeMode) {
@@ -60,6 +132,140 @@ class AppearanceSettingsActivity : SettingsSubPageActivity() {
         if (vm.state.value.accent == accent) return
         vm.setAccent(accent)
         recreate()
+    }
+
+    private fun onWordMarkerStyleSelected(style: WordMarkerStyle) {
+        vm.setWordMarkerStyle(style)
+        // Update the selected border immediately for D-pad/tap feedback; the
+        // observed state confirms the same value once Prefs broadcasts it.
+        updateMarkerStyleSelection(style)
+    }
+
+    private fun buildMarkerStylePicker(
+        container: LinearLayout,
+        current: WordMarkerStyle,
+    ) {
+        markerStyleTiles.clear()
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val tileRadius = 12 * dp
+        val markerColor = themeColor(R.attr.ptTextMuted)
+
+        data class StyleOption(val style: WordMarkerStyle, val labelRes: Int)
+        val options = listOf(
+            StyleOption(WordMarkerStyle.BOXES, R.string.appearance_marker_boxes),
+            StyleOption(WordMarkerStyle.UNDERLINE, R.string.appearance_marker_underline),
+        )
+
+        options.forEachIndexed { idx, opt ->
+            val tile = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+                ).also { lp ->
+                    if (idx > 0) lp.marginStart = (10 * dp).toInt()
+                }
+                background = GradientDrawable().apply {
+                    cornerRadius = tileRadius
+                    setColor(Color.TRANSPARENT)
+                    setStroke(
+                        (2 * dp).toInt().coerceAtLeast(1),
+                        themeColor(R.attr.ptOutline),
+                    )
+                }
+                setPadding((4 * dp).toInt(), (8 * dp).toInt(), (4 * dp).toInt(), (4 * dp).toInt())
+                isClickable = true
+                isFocusable = true
+                contentDescription = getString(opt.labelRes)
+                foreground = TypedValue().let { tv ->
+                    theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+                    ContextCompat.getDrawable(this@AppearanceSettingsActivity, tv.resourceId)
+                }
+                setOnClickListener { onWordMarkerStyleSelected(opt.style) }
+            }
+
+            val inner = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                )
+            }
+
+            // Small preview of the marker shape: two boxed or underlined word
+            // glyphs, so the choice reads without relying on the label alone.
+            val preview = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    (32 * dp).toInt(),
+                )
+            }
+            val previewRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                )
+            }
+            repeat(2) { i ->
+                val marker = View(this).apply {
+                    if (opt.style == WordMarkerStyle.BOXES) {
+                        layoutParams = LinearLayout.LayoutParams(
+                            (20 * dp).toInt(), (14 * dp).toInt()
+                        ).also { lp -> if (i > 0) lp.marginStart = (6 * dp).toInt() }
+                        background = GradientDrawable().apply {
+                            cornerRadius = 3 * dp
+                            setColor(Color.TRANSPARENT)
+                            setStroke((1.5f * dp).toInt().coerceAtLeast(1), markerColor)
+                        }
+                    } else {
+                        layoutParams = LinearLayout.LayoutParams(
+                            (20 * dp).toInt(), (2 * dp).toInt().coerceAtLeast(1)
+                        ).also { lp ->
+                            if (i > 0) lp.marginStart = (6 * dp).toInt()
+                            lp.gravity = Gravity.CENTER_VERTICAL
+                        }
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp
+                            setColor(markerColor)
+                        }
+                    }
+                }
+                previewRow.addView(marker)
+            }
+            preview.addView(previewRow)
+            inner.addView(preview)
+
+            val label = TextView(this).apply {
+                text = getString(opt.labelRes)
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                gravity = Gravity.CENTER
+                setTextColor(themeColor(R.attr.ptText))
+                setPadding(0, (6 * dp).toInt(), 0, (2 * dp).toInt())
+            }
+            inner.addView(label)
+            tile.addView(inner)
+            markerStyleTiles[opt.style] = tile
+            container.addView(tile)
+        }
+        updateMarkerStyleSelection(current)
+    }
+
+    private fun updateMarkerStyleSelection(current: WordMarkerStyle) {
+        val dp = resources.displayMetrics.density
+        val stroke = (2 * dp).toInt().coerceAtLeast(1)
+        val accentColor = themeColor(R.attr.ptAccent)
+        val outlineColor = themeColor(R.attr.ptOutline)
+        markerStyleTiles.forEach { (style, tile) ->
+            val selected = style == current
+            tile.isSelected = selected
+            (tile.background as? GradientDrawable)?.setStroke(
+                stroke,
+                if (selected) accentColor else outlineColor,
+            )
+        }
     }
 
     private fun buildThemeModePicker(container: LinearLayout, current: ThemeMode) {

@@ -102,6 +102,24 @@ enum class OverlayMode {
 /** The surfaces that each store an [OverlayMode] of their own. */
 enum class OverlaySurface { LIVE, CAPTURE, CAMERA, IMPORT }
 
+/** How Definitions mode marks each word on the game screen: a rounded box
+ *  around it or an underline beneath it. Stored under
+ *  [Prefs.KEY_WORD_MARKER_STYLE] by enum name; missing or unknown values fall
+ *  back to [BOXES] so a retired value cannot crash or blank the markers. */
+enum class WordMarkerStyle {
+    BOXES,
+    UNDERLINE;
+
+    companion object {
+        val Default = BOXES
+
+        /** Parses a stored marker style, case-insensitively, falling back to
+         *  [Default] for null or unknown values. */
+        fun fromKey(key: String?): WordMarkerStyle =
+            entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: Default
+    }
+}
+
 /**
  * Which per-surface OCR engine selection a picker action persists to:
  * the GLOBAL selection (over-game/live capture and the settings screen's
@@ -1108,6 +1126,27 @@ class Prefs internal constructor(
     var jitenUseTwoGrades: Boolean
         get() = sp.getBoolean(KEY_JITEN_USE_TWO_GRADES, false)
         set(v) = sp.edit { putBoolean(KEY_JITEN_USE_TWO_GRADES, v) }
+
+    // ── Global word highlighting ─────────────────────────────────────────
+    /** How Definitions mode marks words: boxes around them or underlines
+     *  beneath them. Default [WordMarkerStyle.BOXES]; unknown stored values
+     *  fall back to it. Global, independent of Jiten status chips. */
+    var wordMarkerStyle: WordMarkerStyle
+        get() = WordMarkerStyle.fromKey(sp.getString(KEY_WORD_MARKER_STYLE, null))
+        set(v) = sp.edit { putString(KEY_WORD_MARKER_STYLE, v.name) }
+
+    /** Color words on the game screen / top Definitions markers according to
+     *  their Jiten status. Default on; independent of [jitenShowStatus] (which
+     *  controls the word status chips, frequency and detail UI). */
+    var jitenHighlightOverlay: Boolean
+        get() = sp.getBoolean(KEY_JITEN_HIGHLIGHT_OVERLAY, true)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_HIGHLIGHT_OVERLAY, v) }
+
+    /** Color words in the bottom in-app source text according to their Jiten
+     *  status. Default on; independent of [jitenShowStatus]. */
+    var jitenHighlightSource: Boolean
+        get() = sp.getBoolean(KEY_JITEN_HIGHLIGHT_SOURCE, true)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_HIGHLIGHT_SOURCE, v) }
 
     /** User-controlled toggle for the MNN-backed Qwen 2.5 1.5B (live-mode tier).
      *  Default false — Settings flips this on after a successful download or
@@ -2559,6 +2598,9 @@ class Prefs internal constructor(
         const val KEY_JITEN_SHOW_STATUS             = "jiten_show_status"
         const val KEY_JITEN_SHOW_FREQUENCY          = "jiten_show_frequency"
         const val KEY_JITEN_USE_TWO_GRADES          = "jiten_use_two_grades"
+        const val KEY_WORD_MARKER_STYLE             = "word_marker_style"
+        const val KEY_JITEN_HIGHLIGHT_OVERLAY       = "jiten_highlight_overlay"
+        const val KEY_JITEN_HIGHLIGHT_SOURCE        = "jiten_highlight_source"
         const val KEY_LLM_SYSTEM_PROMPT             = "llm_system_prompt"
         const val KEY_LLM_TRANSLATION_PROMPT        = "llm_translation_prompt"
         const val KEY_LLM_BATCH_PROMPT              = "llm_batch_prompt"

@@ -2098,6 +2098,33 @@
     <string name="pt_accent_orchid">Orchid</string>
     <string name="pt_accent_rose">Rose</string>
 
+    <!-- Word highlighting section on the Appearance page. These options are
+         global (not Jiten-page-only): they control word markers everywhere
+         in the app, including the Definitions view and in-app source text. -->
+    <!-- Section header above the word-highlighting card. -->
+    <string name="appearance_highlighting_header">Word highlighting</string>
+    <!-- Summary under the section header, making clear these options apply
+         across the app and are not limited to Jiten. -->
+    <string name="appearance_highlighting_summary">Global word highlighting settings. They apply across the app, not only to Jiten.</string>
+    <!-- Switch row: color word markers painted over the game screen
+         (including the top Definitions markers) by word status. -->
+    <string name="appearance_highlight_game_screen">Highlight on game screen</string>
+    <!-- Subtitle for the game-screen highlight switch. -->
+    <string name="appearance_highlight_game_screen_summary">Colors word markers drawn over the game screen.</string>
+    <!-- Switch row: color matching words in the bottom in-app source text. -->
+    <string name="appearance_highlight_source_text">Highlight in source text</string>
+    <!-- Subtitle for the source-text highlight switch. -->
+    <string name="appearance_highlight_source_text_summary">Colors matching words in the in-app source text.</string>
+    <!-- Label above the two-way selector for how Definitions mode marks each
+         word. -->
+    <string name="appearance_marker_style">Definitions marker style</string>
+    <!-- Subtitle under the Definitions marker style label. -->
+    <string name="appearance_marker_style_summary">How words are marked in Definitions mode.</string>
+    <!-- Marker-style choice: draw a box around each word. -->
+    <string name="appearance_marker_boxes">Boxes</string>
+    <!-- Marker-style choice: draw an underline under each word. -->
+    <string name="appearance_marker_underline">Underline</string>
+
     <!-- ═══════════════════════════════════════════════════════════════
          TRANSLATION SERVICE — section labels common to both online and
          offline backend rows in Settings.

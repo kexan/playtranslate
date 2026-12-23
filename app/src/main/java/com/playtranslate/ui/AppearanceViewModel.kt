@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.playtranslate.Prefs
+import com.playtranslate.WordMarkerStyle
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -22,13 +23,33 @@ class AppearanceViewModel(app: Application) : AndroidViewModel(app) {
     private val prefs = Prefs(app)
 
     val state: StateFlow<AppearanceUiState> =
-        prefs.observe(Prefs.KEY_THEME_MODE, Prefs.KEY_ACCENT_NAME)
-            .map { AppearanceUiState(prefs.themeMode, prefs.accent) }
+        prefs.observe(
+            Prefs.KEY_THEME_MODE,
+            Prefs.KEY_ACCENT_NAME,
+            Prefs.KEY_WORD_MARKER_STYLE,
+            Prefs.KEY_JITEN_HIGHLIGHT_OVERLAY,
+            Prefs.KEY_JITEN_HIGHLIGHT_SOURCE,
+        )
+            .map {
+                AppearanceUiState(
+                    themeMode = prefs.themeMode,
+                    accent = prefs.accent,
+                    wordMarkerStyle = prefs.wordMarkerStyle,
+                    jitenHighlightOverlay = prefs.jitenHighlightOverlay,
+                    jitenHighlightSource = prefs.jitenHighlightSource,
+                )
+            }
             .distinctUntilChanged()
             .stateIn(
                 viewModelScope,
                 SharingStarted.Eagerly,
-                AppearanceUiState(prefs.themeMode, prefs.accent),
+                AppearanceUiState(
+                    themeMode = prefs.themeMode,
+                    accent = prefs.accent,
+                    wordMarkerStyle = prefs.wordMarkerStyle,
+                    jitenHighlightOverlay = prefs.jitenHighlightOverlay,
+                    jitenHighlightSource = prefs.jitenHighlightSource,
+                ),
             )
 
     fun setThemeMode(mode: ThemeMode) {
@@ -38,9 +59,24 @@ class AppearanceViewModel(app: Application) : AndroidViewModel(app) {
     fun setAccent(accent: AccentColor) {
         prefs.accentName = accent.name
     }
+
+    fun setWordMarkerStyle(style: WordMarkerStyle) {
+        prefs.wordMarkerStyle = style
+    }
+
+    fun setJitenHighlightOverlay(enabled: Boolean) {
+        prefs.jitenHighlightOverlay = enabled
+    }
+
+    fun setJitenHighlightSource(enabled: Boolean) {
+        prefs.jitenHighlightSource = enabled
+    }
 }
 
 data class AppearanceUiState(
     val themeMode: ThemeMode,
     val accent: AccentColor,
+    val wordMarkerStyle: WordMarkerStyle = WordMarkerStyle.BOXES,
+    val jitenHighlightOverlay: Boolean = true,
+    val jitenHighlightSource: Boolean = true,
 )
