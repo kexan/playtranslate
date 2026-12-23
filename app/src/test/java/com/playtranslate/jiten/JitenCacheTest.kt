@@ -146,6 +146,38 @@ class JitenCacheTest {
         assertFalse(badFile.exists())
     }
 
+    @Test fun `batch resolved and state writes apply together and respect owner`() {
+        val cache = JitenCache(file)
+        cache.bindOwner(owner)
+        val key1 = JitenKey(1, 0)
+        val key2 = JitenKey(2, 1)
+        val resolve1 = JitenCache.resolveKey(JitenWordIdentity(1, "a", null, "a"))
+        val resolve2 = JitenCache.resolveKey(JitenWordIdentity(2, "b", "bb", "b"))
+        cache.putResolvedAndStates(
+            owner,
+            resolved = mapOf(resolve1 to key1, resolve2 to key2),
+            states = mapOf(key1 to listOf(1), key2 to listOf(5, 6)),
+        )
+        val reloaded = JitenCache(file)
+        assertEquals(key1, reloaded.resolved(owner, resolve1))
+        assertEquals(key2, reloaded.resolved(owner, resolve2))
+        assertEquals(listOf(1), reloaded.states(owner, key1))
+        assertEquals(listOf(5, 6), reloaded.states(owner, key2))
+
+        cache.putResolvedAndStates(
+            "otherOwner",
+            resolved = mapOf(resolve1 to JitenKey(9, 9)),
+            states = mapOf(key1 to listOf(0)),
+        )
+        assertEquals(key1, cache.resolved(owner, resolve1))
+        assertEquals(listOf(1), cache.states(owner, key1))
+
+        cache.putResolvedAll(owner, mapOf(resolve1 to JitenKey(3, 0)))
+        cache.putStatesAll(owner, mapOf(key1 to listOf(4)))
+        assertEquals(JitenKey(3, 0), cache.resolved(owner, resolve1))
+        assertEquals(listOf(4), cache.states(owner, key1))
+    }
+
     @Test fun `unchanged write retries persistence after a failed save`() {
         val blocker = File(dir, "blocker").apply { writeText("x") }
         val badFile = File(blocker, "cache.json")

@@ -134,6 +134,10 @@ class JitenCache(
             changed
         }
 
+    fun putResolvedAll(owner: String, entries: Map<String, JitenKey>) {
+        putResolvedAndStates(owner, resolved = entries)
+    }
+
     fun putStates(owner: String, key: JitenKey, states: List<Int>) =
         withWrite(owner) {
             val values = states.toList()
@@ -141,6 +145,34 @@ class JitenCache(
             statesMap[key] = values
             changed
         }
+
+    fun putStatesAll(owner: String, entries: Map<JitenKey, List<Int>>) {
+        putResolvedAndStates(owner, states = entries)
+    }
+
+    /** Apply any number of resolved-key and state-cache updates as one
+     *  owner-scoped mutation with at most one persistence attempt. */
+    fun putResolvedAndStates(
+        owner: String,
+        resolved: Map<String, JitenKey> = emptyMap(),
+        states: Map<JitenKey, List<Int>> = emptyMap(),
+    ) = withWrite(owner) {
+        var changed = false
+        for ((cacheKey, key) in resolved) {
+            if (resolvedMap[cacheKey] != key) {
+                resolvedMap[cacheKey] = key
+                changed = true
+            }
+        }
+        for ((key, values) in states) {
+            val copy = values.toList()
+            if (statesMap[key] != copy) {
+                statesMap[key] = copy
+                changed = true
+            }
+        }
+        changed
+    }
 
     fun removeStates(owner: String, key: JitenKey) =
         withWrite(owner) {

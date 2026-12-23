@@ -1139,6 +1139,98 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `resolveStatuses dedupes shared resolver pairs and reuses validated echo`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val first = JitenWordIdentity(123, "食べる", "たべる", "食べた")
+        val second = JitenWordIdentity(123, "食べる", "たべる", "食べる")
+        val otherPack = JitenWordIdentity(999, "食べる", "たべる", "食べる")
+        val callsBefore = transport.calls.size
+        transport.respond(200, resolvedRowsBody(resolvedRow(123, "食べる", "たべる", 1)))
+        transport.respond(200, lookupBody(5))
+
+        val statuses = repo.resolveStatuses(session, listOf(first, second, otherPack)).getOrThrow()
+        assertEquals(setOf(first, second), statuses.keys)
+        assertEquals(JitenKey(123, 1), statuses[first]!!.key)
+        assertEquals(JitenKey(123, 1), statuses[second]!!.key)
+        assertEquals(listOf(5), statuses[first]!!.snapshot.states)
+        assertEquals(statuses[first], statuses[second])
+        assertEquals(callsBefore + 2, transport.calls.size)
+        val resolveCall = transport.calls[callsBefore]
+        assertTrue(resolveCall.url.endsWith("/user/vocabulary/resolve-words"))
+        val resolveBody = resolveCall.body!!
+        assertTrue(
+            resolveBody.contains(
+                "\"pairs\":[{\"word\":\"食べる\",\"reading\":\"たべる\"}]",
+            ),
+        )
+        assertEquals(1, Regex("\"word\":").findAll(resolveBody).count())
+        val lookupCall = transport.calls[callsBefore + 1]
+        assertTrue(lookupCall.url.endsWith("/reader/lookup-vocabulary"))
+        assertEquals("{\"words\":[[123,1]]}", lookupCall.body)
+        assertNull(cache.resolved(session.owner, JitenCache.resolveKey(otherPack)))
+    }
+
+    @Test
+    fun `resolveStatuses chunks deduplicated resolver pairs`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val identities = (0 until 501).map {
+            JitenWordIdentity(1000 + it, "w$it", "r$it", "w$it")
+        }
+        val callsBefore = transport.calls.size
+        transport.respond(200, """{"resolved":[]}""")
+        transport.respond(200, """{"resolved":[]}""")
+
+        val result = repo.resolveStatuses(session, identities).getOrThrow()
+        assertTrue(result.isEmpty())
+        assertEquals(callsBefore + 2, transport.calls.size)
+        assertTrue(transport.calls[callsBefore].url.endsWith("/user/vocabulary/resolve-words"))
+        assertTrue(transport.calls[callsBefore + 1].url.endsWith("/user/vocabulary/resolve-words"))
+        val firstBody = transport.calls[callsBefore].body!!
+        val secondBody = transport.calls[callsBefore + 1].body!!
+        assertEquals(500, Regex("\"word\":").findAll(firstBody).count())
+        assertEquals(1, Regex("\"word\":").findAll(secondBody).count())
+        assertFalse(transport.calls.any { it.url.endsWith("/reader/lookup-vocabulary") })
+    }
+
+    @Test
+    fun `in-flight pre-review batch lookup cannot overwrite review refresh`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val identity = JitenWordIdentity(123, "食べる", "たべる", "食べる")
+        val key = JitenKey(123, 1)
+        cache.bindOwner(session.owner)
+        cache.putResolved(session.owner, JitenCache.resolveKey(identity), key)
+
+        val lookupBase = CompletableDeferred<Unit>()
+        val lookupGate = SignalingGate(lookupBase)
+        transport.respondDelayed(200, lookupBody(1), lookupGate)
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(5))
+
+        val batchJob = async(Dispatchers.Default) {
+            repo.resolveStatuses(session, listOf(identity))
+        }
+        withTimeout(5_000) { lookupGate.awaited.await() }
+
+        val review = repo.reviewWord(session, key, JitenReviewRating.GOOD).getOrThrow()!!
+        assertEquals(JitenStatusSnapshot(listOf(5), tracked = false, authoritative = true), review)
+        assertEquals(listOf(5), cache.states(session.owner, key))
+
+        lookupBase.complete(Unit)
+        val batch = withTimeout(5_000) { batchJob.await() }.getOrThrow()
+        val resolved = batch.getValue(identity)
+        assertEquals(key, resolved.key)
+        assertEquals(listOf(5), resolved.snapshot.states)
+        assertFalse(resolved.snapshot.authoritative)
+        assertEquals(listOf(5), cache.states(session.owner, key))
+    }
+
+    @Test
     fun `resolveStatuses handles empty and stale sessions without requests`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()
