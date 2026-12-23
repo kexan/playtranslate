@@ -2085,6 +2085,95 @@ class TranslationResultContentTest {
         }
     }
 
+    @Test
+    fun `a toggle off while the final account check is held publishes no stale review color`() {
+        val page = openJitenPage()
+        try {
+            val classificationGate = CompletableDeferred<Unit>()
+            val classificationEntered = CompletableDeferred<Unit>()
+            var holdLookups = false
+            val eat = jitenEntry(3, "食べる", "たべる")
+            engines[SourceLangId.JA] = object : SourceLanguageEngine {
+                override val profile = SourceLanguageProfiles[SourceLangId.JA]
+                override suspend fun preload(): PreloadResult = PreloadResult.Success
+                override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
+                override suspend fun lookup(word: String, reading: String?): DictionaryResponse? {
+                    if (word != "食べる") return null
+                    if (holdLookups) {
+                        classificationEntered.complete(Unit)
+                        classificationGate.await()
+                    }
+                    return DictionaryResponse(listOf(eat))
+                }
+                override fun close() {}
+            }
+            val text = "食べる"
+            content.render(ResultState.Ready(result(text, "Eat.")))
+            idle()
+            val analyzed = jitenAnalyzed(text, TokenSpan("食べる", "食べる", "たべる"))
+            val batchGate = CompletableDeferred<Unit>()
+            val batchEntered = CompletableDeferred<Unit>()
+            page.transport.respondDelayed(
+                200,
+                resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")),
+                batchGate,
+            ) { batchEntered.complete(Unit) }
+            // The bottom lens's status load for 食べる (resolve + state).
+            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
+            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            // The review and its read-back.
+            page.transport.respond(200, "{}")
+            page.transport.respond(200, jitenStatesBody(listOf(1)))
+            content.renderWordLookups(analyzed)
+            waitUntil("precondition: the batch resolve is held") { batchEntered.isCompleted }
+
+            content.sourceLens.onTapAtOffset(0)
+            waitUntil("precondition: the bottom lens shows Add") {
+                content.sourceLens.isShowing &&
+                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
+            }
+            val lens = requireNotNull(sourceLensShowing())
+            val row = sourceLensWordRows().first { it.data.word == "食べる" }
+            holdLookups = true
+            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+            waitUntil("precondition: source identity classification is held") {
+                classificationEntered.isCompleted
+            }
+            fun contentField(name: String): Any? =
+                TranslationResultContent::class.java
+                    .getDeclaredField(name).apply { isAccessible = true }.get(content)
+            fun generation(): Int = contentField("jitenHighlightGeneration") as Int
+            fun rangesLoaded(): Boolean = contentField("sourceRangesLoaded") as Boolean
+            val stateLock = JitenRepository::class.java
+                .getDeclaredField("stateLock").apply { isAccessible = true }
+                .get(page.repo) as kotlinx.coroutines.sync.Mutex
+            val generationBeforeFinalCheck = generation()
+            runBlocking { stateLock.lock() }
+            try {
+                classificationGate.complete(Unit)
+                waitUntil("precondition: classification finished and the final check is held") {
+                    rangesLoaded()
+                }
+                page.prefs.jitenShowStatus = false
+                waitUntil("precondition: toggle-off advanced the highlight generation") {
+                    generation() != generationBeforeFinalCheck
+                }
+            } finally {
+                stateLock.unlock()
+            }
+            repeat(20) {
+                idle()
+                Thread.sleep(5)
+            }
+            assertNull("a toggle off during the final check must not publish a stale color", jitenColorAt(0))
+
+            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            batchGate.complete(Unit)
+        } finally {
+            page.dispose()
+        }
+    }
+
     private fun clearPrefs() {
         app.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
             .edit().clear().commit()

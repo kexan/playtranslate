@@ -721,9 +721,13 @@ class TranslationResultContent(
                     if (!stillCurrent()) return@launch
                     // Revalidate after the classification suspension: an
                     // account rotation or display toggle meanwhile must not
-                    // publish a stale color.
+                    // publish a stale color. The toggle can also land while
+                    // the final account check waits on the repository lock
+                    // and advance the generation, so require it unchanged
+                    // across that suspension too.
+                    val finalGeneration = jitenHighlightGeneration
                     val finalCheck = sourceJitenUpdateCheck(session)
-                    if (!stillCurrent()) return@launch
+                    if (!stillCurrent() || finalGeneration != jitenHighlightGeneration) return@launch
                     when (finalCheck) {
                         JitenUpdateCheck.ALLOWED -> {
                             val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
