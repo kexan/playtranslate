@@ -36,7 +36,7 @@ class JitenSaveTest {
     fun setUp() {
         sp().edit().clear().commit()
         prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_A"
+        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         prefs.jitenDeckId = 9
         prefs.jitenDeckName = "Mining"
         cache = JitenCache(cacheFile)

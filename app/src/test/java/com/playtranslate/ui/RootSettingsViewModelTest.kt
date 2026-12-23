@@ -779,7 +779,7 @@ class RootSettingsViewModelTest {
 
     @Test fun `jiten summary asks for a deck once a key is saved`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_test"
+        assertTrue(prefs.replaceJitenAccount("ak_test", -1, ""))
         assertEquals(
             ctx.getString(R.string.settings_jiten_summary_no_deck),
             jitenSettingsSummary(prefs, ctx),
@@ -788,7 +788,7 @@ class RootSettingsViewModelTest {
 
     @Test fun `jiten summary names the selected deck`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_test"
+        assertTrue(prefs.replaceJitenAccount("ak_test", -1, ""))
         prefs.jitenDeckId = 7
         prefs.jitenDeckName = "Mining"
         assertEquals(

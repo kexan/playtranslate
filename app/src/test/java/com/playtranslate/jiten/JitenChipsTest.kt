@@ -83,7 +83,7 @@ class JitenChipsTest {
         FlowLayout(ContextThemeWrapper(ctx, R.style.Theme_PlayTranslate))
 
     private fun configure(key: String = "ak_test") {
-        prefs.jitenApiKey = key
+        assertTrue(prefs.replaceJitenAccount(key, -1, ""))
         prefs.jitenDeckId = 9
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = true
@@ -167,7 +167,7 @@ class JitenChipsTest {
     fun `blank api key returns empty`() = runBlocking {
         configure()
         val session = repo.session()!!
-        prefs.jitenApiKey = ""
+        assertTrue(prefs.replaceJitenAccount("", -1, ""))
 
         val chips = loadJitenChips(repo, session, prefs, identity)
 

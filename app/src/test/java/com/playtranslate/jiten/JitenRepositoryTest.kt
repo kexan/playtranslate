@@ -142,7 +142,7 @@ class JitenRepositoryTest {
     @Test
     fun `connect failed candidate verification preserves the existing account and secret`() = runBlocking {
         val goodPrefs = Prefs(ctx, TestSecretCodec())
-        goodPrefs.jitenApiKey = "ak_old"
+        assertTrue(goodPrefs.replaceJitenAccount("ak_old", -1, ""))
         goodPrefs.jitenDeckId = 9
         goodPrefs.jitenDeckName = "Mining"
         val oldStored = sp().getString("jiten_api_key", null)
@@ -647,7 +647,7 @@ class JitenRepositoryTest {
 
         // Simulate a restart where prefs already hold B's key but the cache
         // file still belongs to A (no normal connect clearing happened).
-        assertTrue(Prefs(ctx, TestSecretCodec()).replaceJitenApiKey("ak_B"))
+        assertTrue(Prefs(ctx, TestSecretCodec()).replaceJitenAccount("ak_B", -1, ""))
         val transport2 = RecordingTransport()
         transport2.respond(503, """{}""")
         transport2.respond(503, """{}""")

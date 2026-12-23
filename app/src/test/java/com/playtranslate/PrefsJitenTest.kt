@@ -36,7 +36,7 @@ class PrefsJitenTest {
     @Test fun `saving jiten key returns it and stores no plaintext at rest`() {
         val prefs = Prefs(ctx, TestSecretCodec())
 
-        prefs.jitenApiKey = "ak_secret"
+        assertTrue(prefs.replaceJitenAccount("ak_secret", -1, ""))
 
         assertEquals("ak_secret", prefs.jitenApiKey)
         assertEquals(
@@ -54,9 +54,9 @@ class PrefsJitenTest {
 
     @Test fun `clearing jiten key reads empty`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_secret"
+        assertTrue(prefs.replaceJitenAccount("ak_secret", -1, ""))
 
-        prefs.jitenApiKey = ""
+        assertTrue(prefs.replaceJitenAccount("", -1, ""))
 
         assertEquals("", prefs.jitenApiKey)
     }
@@ -75,66 +75,9 @@ class PrefsJitenTest {
         assertFalse(again.jitenShowFrequency)
     }
 
-    @Test fun `a key write whose encryption fails leaves the saved value intact`() {
-        Prefs(ctx, TestSecretCodec()).jitenApiKey = "ak_secret"
-
-        val broken = Prefs(ctx, TestSecretCodec(encryptWorks = false))
-        broken.jitenApiKey = "ak_new"
-
-        assertEquals("ak_secret", broken.jitenApiKey)
-        assertEquals("ak_secret", Prefs(ctx, TestSecretCodec()).jitenApiKey)
-    }
-
-    @Test fun `jiten key replacement verifies before publishing and preserves the previous secret on failure`() {
-        val good = Prefs(ctx, TestSecretCodec())
-        good.jitenApiKey = "ak_old"
-        val oldStored = sp().getString("jiten_api_key", null)
-        assertEquals(TestSecretCodec.enc("jiten_api_key", "ak_old"), oldStored)
-
-        // Encryption unavailable: nothing is written.
-        assertFalse(Prefs(ctx, TestSecretCodec(encryptWorks = false)).replaceJitenApiKey("ak_new"))
-        assertEquals(oldStored, sp().getString("jiten_api_key", null))
-        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
-
-        // Encryption works but verification cannot decrypt the new blob.
-        assertFalse(Prefs(ctx, TestSecretCodec(decryptWorks = false)).replaceJitenApiKey("ak_new"))
-        assertEquals(oldStored, sp().getString("jiten_api_key", null))
-        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
-
-        // Old ciphertext still decrypts, but a specific candidate does not.
-        val rejectCandidate = object : SecretCodec {
-            private val delegate = TestSecretCodec()
-            override fun encrypt(context: String, plaintext: String): String? =
-                delegate.encrypt(context, plaintext)
-            override fun decrypt(context: String, stored: String): String? =
-                if (stored == TestSecretCodec.enc(context, "ak_bad")) null
-                else delegate.decrypt(context, stored)
-        }
-        val rejecting = Prefs(ctx, rejectCandidate)
-        assertEquals("ak_old", rejecting.jitenApiKey)
-        assertFalse(rejecting.replaceJitenApiKey("ak_bad"))
-        assertEquals(oldStored, sp().getString("jiten_api_key", null))
-        assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
-
-        // A verified candidate publishes and round-trips.
-        assertTrue(rejecting.replaceJitenApiKey("ak_good"))
-        assertEquals(
-            TestSecretCodec.enc("jiten_api_key", "ak_good"),
-            sp().getString("jiten_api_key", null),
-        )
-        assertEquals("ak_good", rejecting.jitenApiKey)
-        assertEquals("ak_good", Prefs(ctx, TestSecretCodec()).jitenApiKey)
-
-        // Clearing through the replacement path also publishes synchronously.
-        assertTrue(rejecting.replaceJitenApiKey(""))
-        assertEquals("", rejecting.jitenApiKey)
-    }
-
     @Test fun `jiten account transaction commits key and deck together and preserves previous on failure`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_old"
-        prefs.jitenDeckId = 7
-        prefs.jitenDeckName = "Mining"
+        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining"))
         val oldStored = sp().getString("jiten_api_key", null)
 
         // Encryption failure leaves key and both deck fields untouched.
@@ -177,9 +120,7 @@ class PrefsJitenTest {
 
     @Test fun `failed commit after editor changes memory still restores previous account and deck`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        prefs.jitenApiKey = "ak_old"
-        prefs.jitenDeckId = 7
-        prefs.jitenDeckName = "Mining"
+        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining"))
         val oldStored = sp().getString("jiten_api_key", null)
 
         var mutated = false

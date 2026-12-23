@@ -831,33 +831,6 @@ class Prefs internal constructor(
         return encrypted
     }
 
-    /**
-     * Verify-before-publish replacement for a secret slot: encrypt [value],
-     * verify the ciphertext decrypts back to [value], then publish it
-     * synchronously (`commit`). Any failure leaves the previous secret
-     * untouched and returns false.
-     */
-    internal fun replaceSecret(key: String, value: String): Boolean {
-        val stored = stageSecret(key, value) ?: return false
-        synchronized(DECRYPTED_SECRETS) {
-            val previousStored = sp.getString(key, null)
-            val editor = sp.edit()
-            editor.putString(key, stored)
-            if (!editor.commit()) {
-                val restore = sp.edit()
-                if (previousStored == null) restore.remove(key) else restore.putString(key, previousStored)
-                restore.commit()
-                return false
-            }
-            DECRYPTED_SECRETS.remove(key)
-            return true
-        }
-    }
-
-    /** Atomic verify-before-publish replacement of the Jiten API key. */
-    internal fun replaceJitenApiKey(value: String): Boolean =
-        replaceSecret(KEY_JITEN_API_KEY, value)
-
     // ── Per-instance key slots (multi-instance online services) ──────────
     // [com.playtranslate.translation.OnlineServiceStore] owns which slot
     // belongs to which service instance; these expose the same
@@ -1106,10 +1079,9 @@ class Prefs internal constructor(
 
     // ── Jiten integration ───────────────────────────────────────────────
     /** Jiten API key. Encrypted at rest like the other API keys; empty until
-     *  the user connects an account. */
-    var jitenApiKey: String
+     *  the user connects an account. Written only through [replaceJitenAccount]. */
+    val jitenApiKey: String
         get() = readSecret(KEY_JITEN_API_KEY, "")
-        set(v) = writeSecret(KEY_JITEN_API_KEY, v)
 
     /** The Jiten study deck selected for saves, or -1 when none is chosen. */
     var jitenDeckId: Int

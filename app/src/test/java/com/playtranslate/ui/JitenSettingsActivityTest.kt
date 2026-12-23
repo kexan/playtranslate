@@ -122,7 +122,7 @@ class JitenSettingsActivityTest {
      *  then sync the new account's session. */
     @Test
     fun `replacement connect cancels and awaits an in flight sync then syncs the new account`() {
-        prefs.jitenApiKey = "ak_old"
+        assertTrue(prefs.replaceJitenAccount("ak_old", -1, ""))
         val oldSyncBase = CompletableDeferred<Unit>()
         val oldSyncGate = SignalingGate(oldSyncBase)
         transport.respondDelayed(200, trackedBody(JitenKey(1, 0)), oldSyncGate)
@@ -186,7 +186,7 @@ class JitenSettingsActivityTest {
 
     @Test
     fun `sync row shows tracked count alongside last sync time`() {
-        prefs.jitenApiKey = "ak_A"
+        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         // 2026-12-17 14:35 UTC.
         val lastSyncMs = 1_797_527_700_000L
         prefs.jitenCommitForTest = null
@@ -217,7 +217,7 @@ class JitenSettingsActivityTest {
 
     @Test
     fun `stale sync failure after external account change is not applied to the new account`() {
-        prefs.jitenApiKey = "ak_A"
+        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         val syncBase = CompletableDeferred<Unit>()
         val syncGate = SignalingGate(syncBase)
         transport.respondDelayed(503, """{}""", syncGate)
@@ -246,7 +246,7 @@ class JitenSettingsActivityTest {
 
     @Test
     fun `account change during sync with null stats clears prior account display`() {
-        prefs.jitenApiKey = "ak_A"
+        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
         val syncBase = CompletableDeferred<Unit>()
         val syncGate = SignalingGate(syncBase)
@@ -294,9 +294,7 @@ class JitenSettingsActivityTest {
 
     @Test
     fun `failed disconnect surfaces storage error and keeps the account connected`() {
-        prefs.jitenApiKey = "ak_A"
-        prefs.jitenDeckId = 9
-        prefs.jitenDeckName = "Mining"
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
         transport.respond(200, trackedBody(JitenKey(1, 0)))
 
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
