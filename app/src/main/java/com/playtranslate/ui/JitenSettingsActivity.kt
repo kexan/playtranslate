@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.os.Bundle
 import android.text.InputType
+import android.text.method.PasswordTransformationMethod
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -169,10 +170,14 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             setTextColor(themeColor(R.attr.ptText))
             setHintTextColor(themeColor(R.attr.ptTextHint))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            // Single-line first: setSingleLine replaces the transformation method
+            // with SingleLineTransformationMethod, which would expose a password
+            // set before it. Set the password input type and transformation last.
+            isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or
                 InputType.TYPE_TEXT_VARIATION_PASSWORD or
                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-            isSingleLine = true
+            transformationMethod = PasswordTransformationMethod.getInstance()
             imeOptions = EditorInfo.IME_ACTION_DONE
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_DONE) {

@@ -2,6 +2,7 @@ package com.playtranslate.ui
 
 import android.content.Context
 import android.os.Looper
+import android.text.method.PasswordTransformationMethod
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -353,6 +354,52 @@ class JitenSettingsActivityTest {
         root = controller.get().window.decorView
         val reopened = rowFor(label, root)
         assertTrue(allViews(reopened).filterIsInstance<MaterialSwitch>().single().isChecked)
+    }
+
+    @Test
+    fun `api key field stays masked after typing rendering and recreation`() {
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        fun apiKeyInput(): EditText =
+            allViews(controller.get().window.decorView).filterIsInstance<EditText>().single()
+
+        var input = apiKeyInput()
+        assertTrue(
+            "api key field starts with password transformation",
+            input.transformationMethod is PasswordTransformationMethod,
+        )
+
+        input.setText("ak_secret")
+        input.append("!")
+        idle()
+        assertTrue(
+            "api key remains password-masked after typing",
+            input.transformationMethod is PasswordTransformationMethod,
+        )
+        assertEquals("ak_secret!", input.text.toString())
+
+        // Toggle a display switch to force a render pass.
+        val row = rowFor(ctx.getString(R.string.jiten_settings_show_status), controller.get().window.decorView)
+        row.performClick()
+        idle()
+        input = apiKeyInput()
+        assertTrue(
+            "api key remains password-masked after render",
+            input.transformationMethod is PasswordTransformationMethod,
+        )
+
+        controller.recreate()
+        idle()
+        input = apiKeyInput()
+        assertTrue(
+            "api key remains password-masked after recreation",
+            input.transformationMethod is PasswordTransformationMethod,
+        )
+        input.setText("ak_after_rotate")
+        idle()
+        assertTrue(
+            "api key remains password-masked after setText post-recreation",
+            input.transformationMethod is PasswordTransformationMethod,
+        )
     }
 
     /** Find the clickable row containing [label]. */
