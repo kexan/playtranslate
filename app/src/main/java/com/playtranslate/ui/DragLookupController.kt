@@ -210,8 +210,10 @@ class DragLookupController(
      *  cancel a speaking row or move the scroll). */
     private var publishedJitenControls: Map<JitenWordIdentity, JitenControls?> = emptyMap()
     /** Fired after a review or add refreshes a word's status, with the word's
-     *  surface and the states that decide its box outline. */
-    var onJitenStateChanged: ((surface: String, kinds: List<JitenStatusKind>) -> Unit)? = null
+     *  surface, the states that decide its box outline, and the account
+     *  session that produced the accepted operation. */
+    var onJitenStateChanged:
+        ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)? = null
 
     /** Where this lens's alerts show (a row's Speak with no engine, its
      *  explain button with no AI model): the host's own surface when it
@@ -2245,7 +2247,11 @@ class DragLookupController(
         return status
     }
 
-    private fun updateJitenStatus(identity: JitenWordIdentity, status: JitenResolvedStatus?) {
+    private fun updateJitenStatus(
+        identity: JitenWordIdentity,
+        status: JitenResolvedStatus?,
+        session: JitenSession,
+    ) {
         jitenLoadJobs.remove(identity)?.cancel()
         bumpJitenIdentity(identity)
         jitenStatuses[identity] = status
@@ -2254,6 +2260,7 @@ class DragLookupController(
             onJitenStateChanged?.invoke(
                 identity.surface,
                 jitenStatusKinds(snapshot.states, snapshot.tracked),
+                session,
             )
         }
         republishIfJitenChanged()
@@ -2359,6 +2366,7 @@ class DragLookupController(
                         onJitenStateChanged?.invoke(
                             identity.surface,
                             jitenStatusKinds(snapshot.states, snapshot.tracked),
+                            session,
                         )
                     }
                     republishIfJitenChanged()
@@ -2451,7 +2459,7 @@ class DragLookupController(
                     showJitenToast(R.string.jiten_review_failed)
                     return@launch
                 }
-                updateJitenStatus(identity, updated)
+                updateJitenStatus(identity, updated, session)
                 showJitenToast(
                     when (rating) {
                         JitenReviewRating.AGAIN -> R.string.jiten_reviewed_again_toast

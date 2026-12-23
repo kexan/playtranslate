@@ -88,14 +88,6 @@ internal class JitenOverlayHighlighter(
 ) {
     private val appContext: Context = context.applicationContext ?: context
 
-    /** The account session of the latest resolved capture, for revalidating
-     *  later per-word updates against account rotation. */
-    @Volatile
-    private var activeSession: JitenSession? = null
-
-    @Volatile
-    private var activeSourceLang: SourceLangId? = null
-
     /** JA, a configured key and the status display toggle are all on. */
     suspend fun isEligible(sourceLangId: SourceLangId): Boolean {
         if (sourceLangId != SourceLangId.JA) return false
@@ -108,15 +100,13 @@ internal class JitenOverlayHighlighter(
         }
     }
 
-    /** Eligibility plus the latest capture's account session still current:
-     *  whether a later per-word highlight update may paint. */
-    suspend fun isCurrent(sourceLangId: SourceLangId): Boolean {
-        val activeLang = activeSourceLang
-        if (activeLang != null && activeLang != sourceLangId) return false
+    /** Eligibility plus the producing operation's account [session] still
+     *  current: whether a per-word highlight update may paint. Never
+     *  validates against a different session just because it is current. */
+    suspend fun isCurrent(sourceLangId: SourceLangId, session: JitenSession): Boolean {
         if (!isEligible(sourceLangId)) return false
         return try {
             val repo = repository ?: JitenRepository.get(appContext)
-            val session = activeSession ?: repo.session() ?: return false
             repo.isAccountCurrent(session)
         } catch (e: CancellationException) {
             throw e
@@ -205,8 +195,6 @@ internal class JitenOverlayHighlighter(
 
         val repo = repository ?: JitenRepository.get(appContext)
         val session = repo.session() ?: return JitenHighlightResult.EMPTY
-        activeSession = session
-        activeSourceLang = sourceLangId
         if (!isEligible(sourceLangId)) return JitenHighlightResult.EMPTY
         val resolved = repo.resolveStatuses(session, slotsByIdentity.keys.toList())
             .getOrNull() ?: return JitenHighlightResult.EMPTY

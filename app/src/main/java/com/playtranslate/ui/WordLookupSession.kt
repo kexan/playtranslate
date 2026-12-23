@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.util.Log
 import android.view.KeyEvent
 import com.playtranslate.OcrManager
+import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.language.TextOrientation
 import com.playtranslate.language.TokenSpan
@@ -84,9 +85,10 @@ internal class WordLookupSession(
     /** Changes that invalidate shown Jiten highlights (account rotation or
      *  disconnect, the status display/API key preference changing). */
     private val jitenChanges: Flow<Unit>? = null,
-    /** True while a Jiten state update may paint colors (JA, configured,
-     *  status display on, and the loaded account session still current). */
-    private val jitenUpdateEligible: (suspend () -> Boolean)? = null,
+    /** True while a Jiten state update from the producing account session may
+     *  paint colors (JA, configured, status display on, and that session
+     *  still current). */
+    private val jitenUpdateEligible: (suspend (JitenSession) -> Boolean)? = null,
 ) {
     private val magnifier = kit.magnifier
     private val lookup = kit.lookup
@@ -171,8 +173,8 @@ internal class WordLookupSession(
         lookup.onSettled = { onCardGone() }
         lookup.onLaunching = { starting -> onLaunching(starting) }
         lookup.onLaunched = { kind -> onLaunched(kind) }
-        lookup.onJitenStateChanged = { surface, kinds ->
-            updateJitenHighlight(surface, kinds)
+        lookup.onJitenStateChanged = { surface, kinds, session ->
+            updateJitenHighlight(surface, kinds, session)
         }
         jitenChanges?.let { changes ->
             changesJob = scope.launch {
@@ -320,19 +322,27 @@ internal class WordLookupSession(
      *  batch already in flight, including an explicit clear. Revalidates
      *  eligibility/account when a validator is wired, and ignores stale
      *  boxes while a tokenization is pending or a reload has moved on. */
-    fun updateJitenHighlight(surface: String, kinds: List<JitenStatusKind>?) {
+    fun updateJitenHighlight(
+        surface: String,
+        kinds: List<JitenStatusKind>?,
+        session: JitenSession? = null,
+    ) {
         if (closed || pending) return
-        val requestVersion = ++highlightVersion
         val check = jitenUpdateEligible
+        // Production updates carry the session that produced them; never
+        // fall back to validating against whatever session is current now.
+        if (check != null && session == null) return
+        val requestVersion = ++highlightVersion
         if (check == null) {
             applyJitenHighlightUpdate(surface, kinds, requestVersion)
             return
         }
+        val producingSession = session ?: return
         val loadAtRequest = loadId
         val epochAtRequest = highlightEpoch
         scope.launch {
             val allowed = try {
-                check()
+                check(producingSession)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {

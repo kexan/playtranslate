@@ -431,25 +431,45 @@ class JitenOverlayHighlighterTest {
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
         }
+        val sessionA = repo.session()!!
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
         transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
         transport.respond(200, lookupBatchBody(listOf(0)))
         val result = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertEquals(mapOf((0 to 0) to JITEN_COLOR_NEW), result.colors)
         assertTrue(result.isCurrent())
-        assertTrue("update eligibility is current", highlighter.isCurrent(SourceLangId.JA))
+        assertTrue("update eligibility is current", highlighter.isCurrent(SourceLangId.JA, sessionA))
 
         prefs.jitenShowStatus = false
         assertFalse("toggle off invalidates publication", result.isCurrent())
-        assertFalse("toggle off rejects updates", highlighter.isCurrent(SourceLangId.JA))
+        assertFalse("toggle off rejects updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
         prefs.jitenShowStatus = true
         assertTrue(result.isCurrent())
-        assertTrue(highlighter.isCurrent(SourceLangId.JA))
+        assertTrue(highlighter.isCurrent(SourceLangId.JA, sessionA))
 
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_B").getOrThrow()
+        val sessionB = repo.session()!!
         assertFalse("account rotation invalidates publication", result.isCurrent())
-        assertFalse("account rotation rejects updates", highlighter.isCurrent(SourceLangId.JA))
+        assertFalse("account rotation rejects A's updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertTrue("B's updates are accepted without a reload", highlighter.isCurrent(SourceLangId.JA, sessionB))
+    }
+
+    @Test fun `a producing session A update is rejected after rotation before any batch`() = runBlocking {
+        configureKey("ak_A")
+        val sessionA = repo.session()!!
+        val highlighter = JitenOverlayHighlighter(
+            context = ctx,
+            prefs = prefs,
+            repository = repo,
+        )
+        // No highlights() call: never bind a session from a batch.
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_B").getOrThrow()
+        val sessionB = repo.session()!!
+
+        assertFalse("A's update is not validated against current B", highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertTrue("B's update is current without a batch", highlighter.isCurrent(SourceLangId.JA, sessionB))
     }
 
     @Test fun `account rotation while the status lookup is in flight returns no colors`() = runBlocking {

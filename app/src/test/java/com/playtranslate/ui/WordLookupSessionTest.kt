@@ -21,6 +21,7 @@ import com.playtranslate.audio.FakeSpeech
 import com.playtranslate.audio.AudioRequest
 import com.playtranslate.R
 import com.playtranslate.displaySizePx
+import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.TokenSpan
@@ -1073,7 +1074,7 @@ class WordLookupSessionTest {
 
     private fun highlightSession(
         jitenChanges: Flow<Unit>? = null,
-        jitenUpdateEligible: (suspend () -> Boolean)? = null,
+        jitenUpdateEligible: (suspend (JitenSession) -> Boolean)? = null,
         highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult,
     ): Pair<WordLookupSession, WordBoxesView> {
         val v = WordBoxesView(overlayThemedContext(ctx))
@@ -1357,10 +1358,11 @@ class WordLookupSessionTest {
 
     @Test fun `late highlight update stays clear after toggle off invalidation and clears when ineligible`() {
         var allowed = true
+        val testSession = JitenSession(1L, "ak_test", "owner", 9, 0L)
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val (s, v) = highlightSession(
             jitenChanges = changes,
-            jitenUpdateEligible = { allowed },
+            jitenUpdateEligible = { _ -> allowed },
         ) { _, _ ->
             colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
         }
@@ -1379,7 +1381,7 @@ class WordLookupSessionTest {
             }
 
             val epochBefore = s.field<Long>("highlightEpoch")
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), testSession)
             awaitHighlight("late update rejected while off") {
                 s.field<Long>("highlightEpoch") > epochBefore
             }
@@ -1387,18 +1389,67 @@ class WordLookupSessionTest {
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
 
             allowed = true
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING))
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING), testSession)
             awaitHighlight("an eligible update paints") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
             allowed = false
             val epochBeforeClear = s.field<Long>("highlightEpoch")
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE), testSession)
             awaitHighlight("an ineligible update clears shown colors") {
                 s.field<Long>("highlightEpoch") > epochBeforeClear &&
                     v.field<Map<Int, Int>>("highlights").isEmpty()
             }
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `highlight updates validate the producing session and accept account B without reload`() {
+        val sessionA = JitenSession(1L, "ak_A", "owner_a", 9, 0L)
+        val sessionB = JitenSession(2L, "ak_B", "owner_b", 9, 0L)
+        var allowedSession = sessionA
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val (s, v) = highlightSession(
+            jitenChanges = changes,
+            jitenUpdateEligible = { it == allowedSession },
+        ) { _, _ ->
+            colors((0 to 0) to JITEN_COLOR_NEW)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("account A's initial color applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+
+            // Rotate A -> B: invalidation clears the shown colors.
+            allowedSession = sessionB
+            changes.tryEmit(Unit)
+            awaitHighlight("rotation clears A's colors") {
+                v.field<Map<Int, Int>>("highlights").isEmpty()
+            }
+
+            // A late update from A must not validate against current B.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertTrue("stale A update stays rejected", v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+
+            // B's update paints the existing boxes with no reload.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING), sessionB)
+            awaitHighlight("B's color paints without a reload") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+            }
+
+            // With a validator wired, a session-less update is rejected too.
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals(
+                mapOf(0 to JITEN_COLOR_LEARNING),
+                v.field<Map<Int, Int>>("highlights"),
+            )
         } finally {
             s.release()
         }
@@ -1522,12 +1573,13 @@ class WordLookupSessionTest {
             }
             val lookup = s.field<DragLookupController>("lookup")
             val callback = requireNotNull(lookup.onJitenStateChanged)
+            val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
 
-            callback("hello", listOf(JitenStatusKind.LEARNING))
+            callback("hello", listOf(JitenStatusKind.LEARNING), session)
             awaitHighlight("the review state recolors the box") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
-            callback("world", listOf(JitenStatusKind.DUE))
+            callback("world", listOf(JitenStatusKind.DUE), session)
             awaitHighlight("another word recolors independently") {
                 v.field<Map<Int, Int>>("highlights") ==
                     mapOf(0 to JITEN_COLOR_LEARNING, 1 to JITEN_COLOR_DUE)

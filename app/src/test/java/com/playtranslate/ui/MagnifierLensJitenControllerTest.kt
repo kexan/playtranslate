@@ -114,7 +114,7 @@ class MagnifierLensJitenControllerTest {
             jitenRepositoryOverride = repo,
             prefsOverride = prefs,
         )
-        controller.onJitenStateChanged = { surface, kinds -> stateChanges += surface to kinds }
+        controller.onJitenStateChanged = { surface, kinds, _ -> stateChanges += surface to kinds }
     }
 
     @After
