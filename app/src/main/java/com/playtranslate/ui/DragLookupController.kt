@@ -2015,13 +2015,18 @@ class DragLookupController(
 
     // ── Compact lens Jiten controls ─────────────────────────────────────
 
-    private data class JitenPrefState(val configured: Boolean, val deckSelected: Boolean)
+    private data class JitenPrefState(
+        val configured: Boolean,
+        val deckSelected: Boolean,
+        val useTwoGrades: Boolean,
+    )
 
     private fun jitenPrefState(): JitenPrefState? = try {
         val prefs = prefsOverride ?: Prefs(context)
         JitenPrefState(
             configured = prefs.sourceLangId == SourceLangId.JA && prefs.jitenApiKey.isNotBlank(),
             deckSelected = prefs.jitenDeckId >= 0,
+            useTwoGrades = prefs.jitenUseTwoGrades,
         )
     } catch (t: Throwable) {
         Log.w(TAG, "Jiten prefs unavailable: ${t.javaClass.simpleName}")
@@ -2144,10 +2149,11 @@ class DragLookupController(
         )
     }
 
-    /** The row's Jiten controls now: the two-point review buttons whenever
-     *  Jiten is configured for a Japanese lookup with an identity, and Add
-     *  only once a status read shows the word is not in Jiten and a study
-     *  deck is selected. Schedules one status read per identity. */
+    /** The row's Jiten controls now: the review buttons whenever Jiten is
+     *  configured for a Japanese lookup with an identity (four grades, or
+     *  Again / Good in two-button mode), and Add only once a status read shows
+     *  the word is not in Jiten and a study deck is selected. Schedules one
+     *  status read per identity. */
     private fun jitenControlsFor(p: PopupData): JitenControls? {
         val prefs = jitenPrefState() ?: return null
         if (!prefs.configured) return null
@@ -2163,6 +2169,7 @@ class DragLookupController(
             reviewable = true,
             accountGeneration = jitenRepo.currentAccountGeneration(),
             deckRevision = if (addable) jitenRepo.currentDeckRevision() else null,
+            twoGrades = prefs.useTwoGrades,
         )
     }
 
@@ -2486,7 +2493,9 @@ class DragLookupController(
                 showJitenToast(
                     when (rating) {
                         JitenReviewRating.AGAIN -> R.string.jiten_reviewed_again_toast
+                        JitenReviewRating.HARD -> R.string.jiten_reviewed_hard_toast
                         JitenReviewRating.GOOD -> R.string.jiten_reviewed_good_toast
+                        JitenReviewRating.EASY -> R.string.jiten_reviewed_easy_toast
                     },
                 )
             } catch (e: CancellationException) {

@@ -1040,11 +1040,24 @@ internal class DefinitionDocument(
                 val jiten = row.jiten
                 if (!stub && jiten != null) {
                     // The row's Jiten actions follow its definitions in the
-                    // page; the stand-in places them under the row's head.
+                    // page; the stand-in places them under the row's head, in
+                    // tap order and without overlap (Add, then Again / Hard /
+                    // Good / Easy, or just Again / Good in two-button mode).
                     val jitenTop = top + min(40, rowHeightCssPx / 2)
-                    jiten.jitenAddAction()?.let { out += DocTarget(row.id, it, 16, jitenTop, 40, 32) }
-                    jiten.jitenAgainAction()?.let { out += DocTarget(row.id, it, 64, jitenTop, 88, 32) }
-                    jiten.jitenGoodAction()?.let { out += DocTarget(row.id, it, 160, jitenTop, 56, 32) }
+                    var x = 16
+                    jiten.jitenAddAction()?.let {
+                        out += DocTarget(row.id, it, x, jitenTop, 40, 32)
+                        x += 40 + 8
+                    }
+                    fun review(act: String?, width: Int) {
+                        if (act == null) return
+                        out += DocTarget(row.id, act, x, jitenTop, width, 32)
+                        x += width + 6
+                    }
+                    review(jiten.jitenAgainAction(), 56)
+                    review(jiten.jitenHardAction(), 48)
+                    review(jiten.jitenGoodAction(), 56)
+                    review(jiten.jitenEasyAction(), 48)
                 }
             }
             top += rowHeightCssPx

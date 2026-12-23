@@ -4836,6 +4836,7 @@
     <string name="jiten_settings_no_static_decks">Create a static study deck on Jiten first.</string>
     <string name="jiten_settings_show_status">Show word status</string>
     <string name="jiten_settings_show_frequency">Show Jiten frequency</string>
+    <string name="jiten_settings_use_two_grades">Use 2-button review (Again / Good)</string>
     <string name="jiten_settings_sync_now">Sync known words</string>
     <string name="jiten_settings_sync_never">Never synced</string>
     <string name="jiten_settings_sync_done"><xliff:g id="count" example="1200">%1$d</xliff:g> words tracked · <xliff:g id="time" example="Dec 17, 14:30">%2$s</xliff:g></string>
@@ -4878,10 +4879,14 @@
     <string name="jiten_save_deck_missing">That Jiten study deck wasn\'t found; choose another in Settings</string>
     <string name="jiten_save_word_not_found">This word wasn\'t found in Jiten</string>
     <string name="jiten_save_failed">Couldn\'t save to Jiten</string>
-    <string name="jiten_review_again">Don\'t know</string>
-    <string name="jiten_review_good">Know</string>
+    <string name="jiten_review_again">Again</string>
+    <string name="jiten_review_hard">Hard</string>
+    <string name="jiten_review_good">Good</string>
+    <string name="jiten_review_easy">Easy</string>
     <string name="jiten_reviewed_again_toast">Marked as not known</string>
+    <string name="jiten_reviewed_hard_toast">Marked as hard</string>
     <string name="jiten_reviewed_good_toast">Marked as known</string>
+    <string name="jiten_reviewed_easy_toast">Marked as easy</string>
     <string name="jiten_review_failed">Couldn\'t update Jiten review</string>
 
     <!-- ═══════════════════════════════════════════════════════════════

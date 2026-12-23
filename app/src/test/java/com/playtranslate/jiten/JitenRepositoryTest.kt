@@ -1469,6 +1469,33 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `reviewWord accepts hard and easy ratings`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val key = JitenKey(123, 1)
+
+        for ((rating, value) in listOf(
+            JitenReviewRating.HARD to 2,
+            JitenReviewRating.EASY to 4,
+        )) {
+            val callsBefore = transport.calls.size
+            transport.respond(200, """{"success":true}""")
+            transport.respond(200, lookupBody(value))
+            val snapshot = repo.reviewWord(session, key, rating).getOrThrow()!!
+            assertEquals(
+                JitenStatusSnapshot(listOf(value), tracked = false, authoritative = true),
+                snapshot,
+            )
+            val reviewBody = transport.calls[callsBefore].body!!
+            assertEquals("POST", transport.calls[callsBefore].method)
+            assertTrue(reviewBody, reviewBody.contains("\"rating\":$value"))
+            assertTrue(reviewBody, reviewBody.contains("\"wordId\":123"))
+            assertTrue(reviewBody, reviewBody.contains("\"readingIndex\":1"))
+        }
+    }
+
+    @Test
     fun `reviewWord failure never reports success or touches cache`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

@@ -473,16 +473,20 @@ internal object DefRowHtml {
 
     /**
      * The compact lens row's Jiten action bar under its definitions: the
-     * Save-to-Jiten icon when [JitenControls.addable], and the two-point
-     * review buttons (Don't know / Know) whenever [JitenControls.reviewable].
-     * Each is a page target through its `data-act`, bound to the account/deck
-     * generation it was rendered under.
+     * Save-to-Jiten icon when [JitenControls.addable], and the review buttons
+     * (Again / Hard / Good / Easy, or Again / Good in two-button mode) whenever
+     * [JitenControls.reviewable]. Each is a page target through its `data-act`,
+     * bound to the account/deck generation it was rendered under.
      */
     private fun appendJitenActions(ctx: Context, sb: StringBuilder, jiten: JitenControls) {
         val addAction = jiten.jitenAddAction()
         val againAction = jiten.jitenAgainAction()
+        val hardAction = jiten.jitenHardAction()
         val goodAction = jiten.jitenGoodAction()
-        if (addAction == null && againAction == null && goodAction == null) return
+        val easyAction = jiten.jitenEasyAction()
+        if (addAction == null && againAction == null && hardAction == null &&
+            goodAction == null && easyAction == null
+        ) return
         sb.append("<div class=\"jacts\">")
         addAction?.let { act ->
             sb.append("<button type=\"button\" class=\"jbtn jadd\" data-act=\"")
@@ -493,21 +497,20 @@ internal object DefRowHtml {
                 .append(icon(ctx, R.drawable.ic_card_stack_add))
                 .append("</button>")
         }
-        againAction?.let { act ->
-            sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
-                .append(act)
-                .append("\">")
-                .append(htmlEscape(ctx.getString(R.string.jiten_review_again)))
-                .append("</button>")
-        }
-        goodAction?.let { act ->
-            sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
-                .append(act)
-                .append("\">")
-                .append(htmlEscape(ctx.getString(R.string.jiten_review_good)))
-                .append("</button>")
-        }
+        appendReviewButton(ctx, sb, againAction, R.string.jiten_review_again)
+        appendReviewButton(ctx, sb, hardAction, R.string.jiten_review_hard)
+        appendReviewButton(ctx, sb, goodAction, R.string.jiten_review_good)
+        appendReviewButton(ctx, sb, easyAction, R.string.jiten_review_easy)
         sb.append("</div>")
+    }
+
+    private fun appendReviewButton(ctx: Context, sb: StringBuilder, act: String?, labelRes: Int) {
+        if (act == null) return
+        sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
+            .append(act)
+            .append("\">")
+            .append(htmlEscape(ctx.getString(labelRes)))
+            .append("</button>")
     }
 
     /**

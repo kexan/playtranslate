@@ -81,6 +81,7 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
     private lateinit var deckValue: TextView
     private lateinit var showStatusSwitch: MaterialSwitch
     private lateinit var showFrequencySwitch: MaterialSwitch
+    private lateinit var useTwoGradesSwitch: MaterialSwitch
     private lateinit var syncRow: View
     private lateinit var syncStatus: TextView
 
@@ -266,6 +267,13 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             prefs.jitenShowFrequency = checked
             render()
         }
+        displayCard.addView(inflater.inflate(R.layout.settings_row_divider, displayCard, false))
+        useTwoGradesSwitch = switchRow(
+            inflater, displayCard, R.string.jiten_settings_use_two_grades,
+        ) { checked ->
+            prefs.jitenUseTwoGrades = checked
+            render()
+        }
         column.addView(displayCard)
 
         // Sync row.
@@ -362,6 +370,7 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
         settingSwitches = true
         showStatusSwitch.isChecked = prefs.jitenShowStatus
         showFrequencySwitch.isChecked = prefs.jitenShowFrequency
+        useTwoGradesSwitch.isChecked = prefs.jitenUseTwoGrades
         settingSwitches = false
 
         val display = syncDisplay?.takeIf { it.session.sameAccountAs(currentSession) }

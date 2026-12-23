@@ -599,7 +599,7 @@ class JitenRepository(
     }
 
     /**
-     * Submit one two-point FSRS review for [key] using a fresh UUID
+     * Submit one FSRS review for [key] using a fresh UUID
      * clientRequestId, then refresh the word's live state into the cache.
      * A stale session is rejected without sending the review; a failed review
      * request is a failure and never reports success. If the review succeeds

@@ -7,6 +7,7 @@ import com.playtranslate.R
 import com.playtranslate.jiten.JitenReviewRating
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -19,7 +20,7 @@ import org.robolectric.android.controller.ActivityController
  * The compact lens's Jiten controls through [WordRowList]: each section's
  * [JitenControls] reaches its row, and a tap on an action routes back to the
  * lens callback with that section's secondary index (null for the tapped
- * unit) and, for a review button, its two-point FSRS rating.
+ * unit) and, for a review button, its FSRS rating.
  */
 @RunWith(RobolectricTestRunner::class)
 class MagnifierLensJitenControlsTest {
@@ -87,14 +88,43 @@ class MagnifierLensJitenControlsTest {
 
         lens.tapRowForTest(rows[0].id, DefAction.JITEN_ADD)
         lens.tapRowForTest(rows[1].id, DefAction.JITEN_AGAIN)
-        lens.tapRowForTest(rows[0].id, DefAction.JITEN_GOOD)
+        lens.tapRowForTest(rows[0].id, DefAction.JITEN_HARD)
+        lens.tapRowForTest(rows[1].id, DefAction.JITEN_GOOD)
+        lens.tapRowForTest(rows[0].id, DefAction.JITEN_EASY)
 
         assertEquals(listOf<Int?>(null), adds)
         assertEquals(
-            listOf(0 to JitenReviewRating.AGAIN, null to JitenReviewRating.GOOD),
+            listOf(
+                0 to JitenReviewRating.AGAIN,
+                null to JitenReviewRating.HARD,
+                0 to JitenReviewRating.GOOD,
+                null to JitenReviewRating.EASY,
+            ),
             reviews,
         )
         assertTrue("Jiten actions never reach the Anki callback", ankiTaps.isEmpty())
+    }
+
+    @Test
+    fun `two-button controls offer only Again and Good and reject Hard or Easy`() {
+        val controls = JitenControls(reviewable = true, twoGrades = true)
+        lens.setDefinitions(section("食べる", "たべる", controls))
+        val row = lens.shownRowsForTest().filterIsInstance<DefRow.Word>().single()
+        val again = requireNotNull(controls.jitenAgainAction())
+        val good = requireNotNull(controls.jitenGoodAction())
+        assertNull(controls.jitenHardAction())
+        assertNull(controls.jitenEasyAction())
+
+        lens.tapRowForTest(row.id, DefAction.JITEN_HARD)
+        lens.tapRowForTest(row.id, DefAction.JITEN_EASY)
+        assertTrue("hard/easy dispatch nothing in two-button mode", reviews.isEmpty())
+
+        lens.tapRowForTest(row.id, again)
+        lens.tapRowForTest(row.id, good)
+        assertEquals(
+            listOf(null to JitenReviewRating.AGAIN, null to JitenReviewRating.GOOD),
+            reviews,
+        )
     }
 
     @Test

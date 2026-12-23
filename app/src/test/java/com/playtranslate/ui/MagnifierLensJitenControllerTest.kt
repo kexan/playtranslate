@@ -188,7 +188,9 @@ class MagnifierLensJitenControllerTest {
 
     private fun addAction(): String = requireNotNull(jitenRow().jiten?.jitenAddAction())
     private fun againAction(): String = requireNotNull(jitenRow().jiten?.jitenAgainAction())
+    private fun hardAction(): String = requireNotNull(jitenRow().jiten?.jitenHardAction())
     private fun goodAction(): String = requireNotNull(jitenRow().jiten?.jitenGoodAction())
+    private fun easyAction(): String = requireNotNull(jitenRow().jiten?.jitenEasyAction())
 
     @Suppress("UNCHECKED_CAST")
     private fun jitenStatusesForTest(): MutableMap<JitenWordIdentity, JitenResolvedStatus?> =
@@ -224,6 +226,64 @@ class MagnifierLensJitenControllerTest {
             stateChanges,
         )
         assertEquals(4, transport.calls.size)
+    }
+
+    @Test
+    fun `hard and easy review buttons send grades 2 and 4 with their toasts`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(2))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(4))
+        startWordLookup()
+        awaitControls(addable = true)
+
+        lens.tapRowForTest(jitenRow().id, hardAction())
+        awaitUntil("hard review toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_reviewed_hard_toast)
+        }
+        val hardReview = transport.calls.single { it.url.endsWith("/srs/review") }
+        val hardBody = hardReview.body!!
+        assertTrue(hardBody, hardBody.contains("\"wordId\":3"))
+        assertTrue(hardBody, hardBody.contains("\"readingIndex\":0"))
+        assertTrue(hardBody, hardBody.contains("\"rating\":2"))
+
+        ShadowToast.reset()
+        lens.tapRowForTest(jitenRow().id, easyAction())
+        awaitUntil("easy review toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_reviewed_easy_toast)
+        }
+        val easyReview = transport.calls.last { it.url.endsWith("/srs/review") }
+        val easyBody = easyReview.body!!
+        assertTrue(easyBody, easyBody.contains("\"rating\":4"))
+        assertEquals(2, transport.calls.count { it.url.endsWith("/srs/review") })
+    }
+
+    @Test
+    fun `two-button setting renders only Again and Good and rejects Hard and Easy`() {
+        prefs.jitenUseTwoGrades = true
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitUntil("two-button controls") {
+            val controls = jitenRow().jiten
+            controls != null && controls.twoGrades &&
+                controls.jitenAgainAction() != null &&
+                controls.jitenGoodAction() != null &&
+                controls.jitenHardAction() == null &&
+                controls.jitenEasyAction() == null
+        }
+        val controls = jitenRow().jiten!!
+        assertEquals(currentControls(addable = true).copy(twoGrades = true), controls)
+        val reviewsBefore = transport.calls.count { it.url.endsWith("/srs/review") }
+        val boundHard = DefAction.jitenHard(repo.currentAccountGeneration())
+        val boundEasy = DefAction.jitenEasy(repo.currentAccountGeneration())
+        lens.tapRowForTest(jitenRow().id, boundHard)
+        lens.tapRowForTest(jitenRow().id, boundEasy)
+        idle()
+        assertEquals(reviewsBefore, transport.calls.count { it.url.endsWith("/srs/review") })
+        assertNull(ShadowToast.getTextOfLatestToast())
     }
 
     @Test

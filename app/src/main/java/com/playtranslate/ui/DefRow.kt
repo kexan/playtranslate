@@ -12,15 +12,16 @@ data class JitenActionBinding(
 
 /** The compact lens row's Jiten actions: [addable] offers the Save-to-Jiten
  *  icon (the word is not already in Jiten and a deck is selected);
- *  [reviewable] offers the always-visible two-point review buttons.
- *  [accountGeneration]/[deckRevision] bind the rendered buttons to the
- *  account and deck they were drawn for; null leaves component controls
- *  unbound. */
+ *  [reviewable] offers the review buttons — four FSRS grades by default,
+ *  or two (Again / Good) when [twoGrades]. [accountGeneration]/[deckRevision]
+ *  bind the rendered buttons to the account and deck they were drawn for;
+ *  null leaves component controls unbound. */
 data class JitenControls(
     val addable: Boolean = false,
     val reviewable: Boolean = false,
     val accountGeneration: Long? = null,
     val deckRevision: Long? = null,
+    val twoGrades: Boolean = false,
 )
 
 /**
@@ -270,16 +271,18 @@ internal object DefAction {
     const val EXPLAIN_RETRY = "explain:retry"
 
     /** The compact lens row's Jiten actions: save the word to Jiten, or
-     *  grade it with Jiten's two-point review (Don't know / Know). Their
+     *  grade it with Jiten's FSRS review (Again / Hard / Good / Easy). Their
      *  bound forms carry the account generation (and deck revision for Add)
      *  so a queued action from an old render cannot act on a new account or
      *  deck. */
     private const val JITEN = "jiten"
     const val JITEN_ADD = "$JITEN:add"
     const val JITEN_AGAIN = "$JITEN:again"
+    const val JITEN_HARD = "$JITEN:hard"
     const val JITEN_GOOD = "$JITEN:good"
+    const val JITEN_EASY = "$JITEN:easy"
 
-    enum class JitenKind { ADD, AGAIN, GOOD }
+    enum class JitenKind { ADD, AGAIN, HARD, GOOD, EASY }
 
     data class JitenAction(val kind: JitenKind, val binding: JitenActionBinding? = null)
 
@@ -288,14 +291,20 @@ internal object DefAction {
 
     fun jitenAgain(accountGeneration: Long): String = "$JITEN_AGAIN:$accountGeneration"
 
+    fun jitenHard(accountGeneration: Long): String = "$JITEN_HARD:$accountGeneration"
+
     fun jitenGood(accountGeneration: Long): String = "$JITEN_GOOD:$accountGeneration"
+
+    fun jitenEasy(accountGeneration: Long): String = "$JITEN_EASY:$accountGeneration"
 
     /** Parse [action] as one of the compact row's Jiten actions (bound or
      *  unbound); null for any other action or a malformed binding. */
     fun jitenAction(action: String): JitenAction? {
         if (action == JITEN_ADD) return JitenAction(JitenKind.ADD)
         if (action == JITEN_AGAIN) return JitenAction(JitenKind.AGAIN)
+        if (action == JITEN_HARD) return JitenAction(JitenKind.HARD)
         if (action == JITEN_GOOD) return JitenAction(JitenKind.GOOD)
+        if (action == JITEN_EASY) return JitenAction(JitenKind.EASY)
         val parts = action.split(':')
         return when (parts.size) {
             4 -> {
@@ -308,7 +317,9 @@ internal object DefAction {
                 if (parts[0] != JITEN) return null
                 val kind = when (parts[1]) {
                     "again" -> JitenKind.AGAIN
+                    "hard" -> JitenKind.HARD
                     "good" -> JitenKind.GOOD
+                    "easy" -> JitenKind.EASY
                     else -> return null
                 }
                 val generation = parts[2].toLongOrNull()?.takeIf { it >= 0L } ?: return null
@@ -493,14 +504,26 @@ internal fun JitenControls.jitenAddAction(): String? {
     }
 }
 
-/** The rendered action for the row's Don't know button, bound to the account
+/** The rendered action for the row's Again button, bound to the account
  *  generation when present. Null when the row has no review buttons. */
 internal fun JitenControls.jitenAgainAction(): String? =
     if (!reviewable) null else accountGeneration?.let { DefAction.jitenAgain(it) } ?: DefAction.JITEN_AGAIN
 
-/** The rendered action for the row's Know button, bound like [jitenAgainAction]. */
+/** The rendered action for the row's Hard button, bound like [jitenAgainAction].
+ *  Null in two-button mode or when the row has no review buttons. */
+internal fun JitenControls.jitenHardAction(): String? =
+    if (!reviewable || twoGrades) null
+    else accountGeneration?.let { DefAction.jitenHard(it) } ?: DefAction.JITEN_HARD
+
+/** The rendered action for the row's Good button, bound like [jitenAgainAction]. */
 internal fun JitenControls.jitenGoodAction(): String? =
     if (!reviewable) null else accountGeneration?.let { DefAction.jitenGood(it) } ?: DefAction.JITEN_GOOD
+
+/** The rendered action for the row's Easy button, bound like [jitenAgainAction].
+ *  Null in two-button mode or when the row has no review buttons. */
+internal fun JitenControls.jitenEasyAction(): String? =
+    if (!reviewable || twoGrades) null
+    else accountGeneration?.let { DefAction.jitenEasy(it) } ?: DefAction.JITEN_EASY
 
 /**
  * A word page's imported rows around its built-in senses: the dictionaries

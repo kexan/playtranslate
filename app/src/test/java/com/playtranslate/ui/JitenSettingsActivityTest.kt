@@ -8,6 +8,7 @@ import android.widget.EditText
 import android.widget.TextView
 import androidx.test.core.app.ApplicationProvider
 import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
 import com.playtranslate.Prefs
 import com.playtranslate.R
 import com.playtranslate.TestSecretCodec
@@ -319,6 +320,39 @@ class JitenSettingsActivityTest {
         assertEquals(9, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
         assertTrue(runBlocking { repo.session() != null })
+    }
+
+    @Test
+    fun `use two grades switch toggles, persists, and renders the stored value`() {
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        var root = controller.get().window.decorView
+        val label = ctx.getString(R.string.jiten_settings_use_two_grades)
+        val row = rowFor(label, root)
+        val toggle = allViews(row).filterIsInstance<MaterialSwitch>().single()
+        assertFalse(toggle.isChecked)
+        assertFalse(prefs.jitenUseTwoGrades)
+
+        row.performClick()
+        idle()
+        assertTrue(toggle.isChecked)
+        assertTrue(prefs.jitenUseTwoGrades)
+        assertTrue(
+            ctx.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
+                .getBoolean("jiten_use_two_grades", false),
+        )
+        assertTrue(Prefs(ctx, TestSecretCodec()).jitenUseTwoGrades)
+
+        row.performClick()
+        idle()
+        assertFalse(toggle.isChecked)
+        assertFalse(prefs.jitenUseTwoGrades)
+
+        prefs.jitenUseTwoGrades = true
+        controller.pause().stop().destroy()
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        root = controller.get().window.decorView
+        val reopened = rowFor(label, root)
+        assertTrue(allViews(reopened).filterIsInstance<MaterialSwitch>().single().isChecked)
     }
 
     /** Find the clickable row containing [label]. */

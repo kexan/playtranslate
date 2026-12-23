@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -136,6 +137,47 @@ class DefinitionDocumentPinnedHeadTest {
 
     private fun ringed(rowId: String, act: String): Rect =
         Rect().also { assertTrue(DocNavTarget(doc, rowId, act).ringRectOnScreen(it)) }
+
+    @Test fun `Jiten actions lay out four non-overlapping targets in order and two-button mode lays out two`() {
+        fun word(jiten: JitenControls) = DefRow.Word(
+            "j",
+            WordDefinitionData(
+                word = "j", reading = null,
+                senses = listOf(SenseDisplay(emptyList(), "meaning of j", emptyList())),
+                freqScore = 0, isCommon = false,
+            ),
+            jiten = jiten,
+        )
+        val order = listOf(
+            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+        )
+        doc.setRows(listOf(word(JitenControls(reviewable = true))), "ja")
+        idle()
+        doc.layoutForTest(300)
+        idle()
+        val targets = order.map { act -> doc.targets.single { it.act == act } }
+        assertTrue(targets.all { it.height > 0 && it.width > 0 })
+        assertTrue(targets.all { it.top == targets[0].top })
+        assertTrue(
+            "targets do not overlap: $targets",
+            targets.zipWithNext().all { (a, b) -> a.left + a.width <= b.left },
+        )
+        var cur = targets.first()
+        val walked = mutableListOf(cur.act)
+        repeat(order.size - 1) {
+            cur = requireNotNull(DocNav.next(doc.targets, cur, DocNav.Dir.RIGHT, false))
+            walked += cur.act
+        }
+        assertEquals(order, walked)
+
+        doc.setRows(listOf(word(JitenControls(reviewable = true, twoGrades = true))), "ja")
+        idle()
+        doc.layoutForTest(300)
+        idle()
+        val acts = doc.targets.map { it.act }
+        assertTrue(acts.contains(DefAction.JITEN_AGAIN) && acts.contains(DefAction.JITEN_GOOD))
+        assertFalse(acts.contains(DefAction.JITEN_HARD) || acts.contains(DefAction.JITEN_EASY))
+    }
 
     // Mutations: the ring is the label's box, not the row's; the readings
     // join it only while the head is in its place; a pinned head moves it.

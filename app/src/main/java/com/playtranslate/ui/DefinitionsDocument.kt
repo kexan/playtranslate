@@ -680,8 +680,8 @@ button.act:active, .act.cur { background: var(--pt-press); }
 }
 .more:active { background: var(--pt-press); }
 /* The compact lens row's Jiten actions under its definitions: compact
-   tappable pills for Know / Don't know and the Save-to-Jiten icon, one bar
-   that wraps inside the card. */
+   tappable pills for Again / Hard / Good / Easy and the Save-to-Jiten icon,
+   one bar that wraps inside the card. */
 .jacts {
   display: flex; flex-wrap: wrap; align-items: center;
   margin: 2px 12px 0 0;

@@ -97,8 +97,22 @@ class JitenClientTest {
         assertTrue(body.contains("\"rating\":1"))
         assertTrue(body.contains("\"clientRequestId\":\"cid-1\""))
         assertEquals(1, JitenReviewRating.AGAIN.rating)
+        assertEquals(2, JitenReviewRating.HARD.rating)
         assertEquals(3, JitenReviewRating.GOOD.rating)
+        assertEquals(4, JitenReviewRating.EASY.rating)
 
+        for ((rating, expected) in listOf(
+            JitenReviewRating.AGAIN to 1,
+            JitenReviewRating.HARD to 2,
+            JitenReviewRating.GOOD to 3,
+            JitenReviewRating.EASY to 4,
+        )) {
+            transport.respond(200, """{"success":true}""")
+            client.reviewWord("ak_test", JitenKey(1358280, 1), rating, "cid-$expected")
+            val posted = transport.last.body!!
+            assertTrue(posted, posted.contains("\"rating\":$expected"))
+            assertTrue(posted, posted.contains("\"clientRequestId\":\"cid-$expected\""))
+        }
         transport.respond(200, """{"success":true}""")
         client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.GOOD, "cid-2")
         assertTrue(transport.last.body!!.contains("\"rating\":3"))

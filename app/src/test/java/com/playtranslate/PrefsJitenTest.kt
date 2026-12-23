@@ -31,6 +31,8 @@ class PrefsJitenTest {
         assertEquals("", prefs.jitenDeckName)
         assertTrue(prefs.jitenShowStatus)
         assertTrue(prefs.jitenShowFrequency)
+        assertFalse(prefs.jitenUseTwoGrades)
+        assertEquals("jiten_use_two_grades", Prefs.KEY_JITEN_USE_TWO_GRADES)
     }
 
     @Test fun `saving jiten key returns it and stores no plaintext at rest`() {
@@ -67,12 +69,15 @@ class PrefsJitenTest {
         prefs.jitenDeckName = "Core 2k"
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
+        prefs.jitenUseTwoGrades = true
 
         val again = Prefs(ctx, TestSecretCodec())
         assertEquals(42, again.jitenDeckId)
         assertEquals("Core 2k", again.jitenDeckName)
         assertFalse(again.jitenShowStatus)
         assertFalse(again.jitenShowFrequency)
+        assertTrue(again.jitenUseTwoGrades)
+        assertTrue(sp().getBoolean("jiten_use_two_grades", false))
     }
 
     @Test fun `jiten account transaction commits key and deck together and preserves previous on failure`() {

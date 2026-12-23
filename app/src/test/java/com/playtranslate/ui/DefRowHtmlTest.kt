@@ -903,14 +903,17 @@ class DefRowHtmlTest {
     @Test fun `a row without Jiten controls draws no action bar or Jiten targets`() {
         val h = html()
         assertFalse(h, h.contains("class=\"jacts\""))
-        for (act in listOf(DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_GOOD)) {
+        for (act in listOf(
+            DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_HARD,
+            DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+        )) {
             assertFalse(act, h.contains("data-act=\"$act\""))
         }
         val empty = html(jiten = JitenControls(addable = false, reviewable = false))
         assertFalse(empty, empty.contains("class=\"jacts\""))
     }
 
-    @Test fun `Jiten controls draw the add icon and both review buttons after the definitions`() {
+    @Test fun `Jiten controls draw the add icon and all four review buttons after the definitions`() {
         val h = html(jiten = JitenControls(addable = true, reviewable = true))
         assertTrue(h, h.contains("<div class=\"body\">"))
         assertTrue("the action bar follows the definitions", h.indexOf("class=\"jacts\"") > h.indexOf("class=\"body\""))
@@ -924,12 +927,36 @@ class DefRowHtmlTest {
         fun reviewLabel(act: String): String =
             h.substringAfter("data-act=\"$act\">").substringBefore("</button>").replace("&#39;", "'")
         assertEquals(ctx.getString(R.string.jiten_review_again), reviewLabel(DefAction.JITEN_AGAIN))
+        assertEquals(ctx.getString(R.string.jiten_review_hard), reviewLabel(DefAction.JITEN_HARD))
         assertEquals(ctx.getString(R.string.jiten_review_good), reviewLabel(DefAction.JITEN_GOOD))
+        assertEquals(ctx.getString(R.string.jiten_review_easy), reviewLabel(DefAction.JITEN_EASY))
         assertEquals(1, h.count("data-act=\"${DefAction.JITEN_ADD}\""))
         assertEquals(1, h.count("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_HARD}\""))
         assertEquals(1, h.count("data-act=\"${DefAction.JITEN_GOOD}\""))
-        assertTrue("labels match the compact controls", ctx.getString(R.string.jiten_review_again) == "Don't know")
-        assertTrue(ctx.getString(R.string.jiten_review_good) == "Know")
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_EASY}\""))
+        val order = listOf(
+            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+        ).map { h.indexOf("data-act=\"$it\"") }
+        assertTrue("review buttons are drawn Again, Hard, Good, Easy: $order", order.all { it >= 0 } && order == order.sorted())
+        assertTrue("labels match the compact controls", ctx.getString(R.string.jiten_review_again) == "Again")
+        assertTrue(ctx.getString(R.string.jiten_review_hard) == "Hard")
+        assertTrue(ctx.getString(R.string.jiten_review_good) == "Good")
+        assertTrue(ctx.getString(R.string.jiten_review_easy) == "Easy")
+    }
+
+    @Test fun `two-button Jiten controls draw only Again and Good`() {
+        val h = html(jiten = JitenControls(addable = true, reviewable = true, twoGrades = true))
+        assertTrue(h, h.contains("class=\"jacts\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
+        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_HARD}\""))
+        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_EASY}\""))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_hard)))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_easy)))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_GOOD}\""))
     }
 
     @Test fun `review buttons are drawn without the add icon when not addable`() {
@@ -937,16 +964,24 @@ class DefRowHtmlTest {
         assertTrue(h, h.contains("class=\"jacts\""))
         assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
         assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_HARD}\""))
         assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_EASY}\""))
         assertFalse(h, h.contains("jadd"))
     }
 
     @Test fun `the add icon is drawn without review buttons when not reviewable`() {
         val h = html(jiten = JitenControls(addable = true, reviewable = false))
         assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
-        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
-        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
+        for (act in listOf(
+            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+        )) {
+            assertFalse(act, h.contains("data-act=\"$act\""))
+        }
         assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_again)))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_hard)))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_good)))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_easy)))
     }
 
     @Test fun `bound Jiten controls encode the account generation and deck revision`() {
@@ -959,7 +994,9 @@ class DefRowHtmlTest {
         val h = html(jiten = controls)
         assertTrue(h, h.contains("data-act=\"${DefAction.jitenAdd(7, 9)}\""))
         assertTrue(h, h.contains("data-act=\"${DefAction.jitenAgain(7)}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.jitenHard(7)}\""))
         assertTrue(h, h.contains("data-act=\"${DefAction.jitenGood(7)}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.jitenEasy(7)}\""))
         assertEquals(
             DefAction.JitenAction(DefAction.JitenKind.ADD, JitenActionBinding(7, 9)),
             DefAction.jitenAction(DefAction.jitenAdd(7, 9)),
@@ -969,12 +1006,21 @@ class DefRowHtmlTest {
             DefAction.jitenAction(DefAction.jitenAgain(7)),
         )
         assertEquals(
+            DefAction.JitenAction(DefAction.JitenKind.HARD, JitenActionBinding(7)),
+            DefAction.jitenAction(DefAction.jitenHard(7)),
+        )
+        assertEquals(
             DefAction.JitenAction(DefAction.JitenKind.GOOD, JitenActionBinding(7)),
             DefAction.jitenAction(DefAction.jitenGood(7)),
         )
+        assertEquals(
+            DefAction.JitenAction(DefAction.JitenKind.EASY, JitenActionBinding(7)),
+            DefAction.jitenAction(DefAction.jitenEasy(7)),
+        )
         for (bad in listOf(
             "jiten:add:7", "jiten:add:7:", "jiten:add:-1:9", "jiten:add:7:x",
-            "jiten:again:", "jiten:again:x", "jiten:good:7:9", "jiten:unknown:7",
+            "jiten:again:", "jiten:again:x", "jiten:hard:", "jiten:hard:-1",
+            "jiten:good:7:9", "jiten:easy:x", "jiten:unknown:7",
         )) {
             assertFalse(bad, DefAction.jitenAction(bad) != null)
         }

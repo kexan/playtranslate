@@ -25,10 +25,12 @@ data class JitenStatusUpdate(
     val tracked: Boolean,
 )
 
-/** Two-point FSRS grades for Jiten's `srs/review` endpoint. */
+/** FSRS grades for Jiten's `srs/review` endpoint. */
 enum class JitenReviewRating(val rating: Int) {
     AGAIN(1),
-    GOOD(3);
+    HARD(2),
+    GOOD(3),
+    EASY(4);
 
     val value: Int get() = rating
 }

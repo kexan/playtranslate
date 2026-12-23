@@ -1103,6 +1103,12 @@ class Prefs internal constructor(
         get() = sp.getBoolean(KEY_JITEN_SHOW_FREQUENCY, true)
         set(v) = sp.edit { putBoolean(KEY_JITEN_SHOW_FREQUENCY, v) }
 
+    /** Use Jiten's two-button (Again / Good) review scale instead of the full
+     *  four-grade scale. Default false. */
+    var jitenUseTwoGrades: Boolean
+        get() = sp.getBoolean(KEY_JITEN_USE_TWO_GRADES, false)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_USE_TWO_GRADES, v) }
+
     /** User-controlled toggle for the MNN-backed Qwen 2.5 1.5B (live-mode tier).
      *  Default false — Settings flips this on after a successful download or
      *  when the user enables an already-extracted install. File existence is
@@ -2552,6 +2558,7 @@ class Prefs internal constructor(
         const val KEY_JITEN_DECK_NAME               = "jiten_deck_name"
         const val KEY_JITEN_SHOW_STATUS             = "jiten_show_status"
         const val KEY_JITEN_SHOW_FREQUENCY          = "jiten_show_frequency"
+        const val KEY_JITEN_USE_TWO_GRADES          = "jiten_use_two_grades"
         const val KEY_LLM_SYSTEM_PROMPT             = "llm_system_prompt"
         const val KEY_LLM_TRANSLATION_PROMPT        = "llm_translation_prompt"
         const val KEY_LLM_BATCH_PROMPT              = "llm_batch_prompt"

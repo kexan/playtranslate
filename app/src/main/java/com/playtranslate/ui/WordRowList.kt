@@ -136,8 +136,9 @@ internal class WordRowList<T>(
         /** A rendered Save-to-Jiten button was tapped with its exact [binding]. */
         fun onJitenAdd(row: T, binding: JitenActionBinding?) = onJitenAdd(row)
 
-        /** A row's two-point review button was tapped ([DefAction.JITEN_AGAIN]
-         *  or [DefAction.JITEN_GOOD]). */
+        /** A row's review button was tapped ([DefAction.JITEN_AGAIN],
+         *  [DefAction.JITEN_HARD], [DefAction.JITEN_GOOD] or
+         *  [DefAction.JITEN_EASY]). */
         fun onJitenReview(row: T, rating: JitenReviewRating) {}
 
         /** A rendered review button was tapped with its exact [binding]. */
@@ -344,7 +345,9 @@ internal class WordRowList<T>(
             val expected = when (jiten.kind) {
                 DefAction.JitenKind.ADD -> controls.jitenAddAction()
                 DefAction.JitenKind.AGAIN -> controls.jitenAgainAction()
+                DefAction.JitenKind.HARD -> controls.jitenHardAction()
                 DefAction.JitenKind.GOOD -> controls.jitenGoodAction()
+                DefAction.JitenKind.EASY -> controls.jitenEasyAction()
             } ?: return
             if (action != expected) return
             val binding = jiten.binding
@@ -353,7 +356,9 @@ internal class WordRowList<T>(
             when (jiten.kind) {
                 DefAction.JitenKind.ADD -> host.onJitenAdd(state, binding)
                 DefAction.JitenKind.AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN, binding)
+                DefAction.JitenKind.HARD -> host.onJitenReview(state, JitenReviewRating.HARD, binding)
                 DefAction.JitenKind.GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD, binding)
+                DefAction.JitenKind.EASY -> host.onJitenReview(state, JitenReviewRating.EASY, binding)
             }
             return
         }
