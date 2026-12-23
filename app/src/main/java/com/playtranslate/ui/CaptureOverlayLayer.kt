@@ -425,6 +425,7 @@ internal class CaptureOverlayLayer(
             onBoxesSettled = { has -> onBoxesSettled?.invoke(has) },
             onShoulderKey = onShoulderKey,
             jitenHighlights = { lines, tokens -> jitenHighlighter.highlights(src, lines, tokens) },
+            jitenChanges = jitenHighlighter.changes(src),
         ).also { words = it }
         val load = { if (words === session) session.load(screenLines(d), screenshotPath, capturedAtMs) }
         if (isLaidOut && width > 0 && height > 0) load() else doOnNextLayout { load() }

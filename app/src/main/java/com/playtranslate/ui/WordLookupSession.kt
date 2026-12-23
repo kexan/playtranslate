@@ -11,6 +11,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -79,7 +80,10 @@ internal class WordLookupSession(
      *  `(lineIndex, tokenIndex)`. Runs off the boxes' critical path, after
      *  they land; absence or failure leaves the default accent outline. */
     private val jitenHighlights:
-        (suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> Map<Pair<Int, Int>, Int>)? = null,
+        (suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult)? = null,
+    /** Changes that invalidate shown Jiten highlights (account rotation or
+     *  disconnect, the status display/API key preference changing). */
+    private val jitenChanges: Flow<Unit>? = null,
 ) {
     private val magnifier = kit.magnifier
     private val lookup = kit.lookup
@@ -89,11 +93,22 @@ internal class WordLookupSession(
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
     private var job: Job? = null
     private var highlightsJob: Job? = null
+    private var changesJob: Job? = null
 
     /** The current token outline colors, keyed by `(lineIndex, tokenIndex)`;
      *  reapplied when [relocate] rebuilds the boxes, and updated by
      *  [updateJitenHighlight]. */
     private var tokenHighlights: Map<Pair<Int, Int>, Int> = emptyMap()
+
+    /** Per-token version of the last [updateJitenHighlight] touch, including
+     *  an explicit clear, so a batch that started earlier cannot overwrite
+     *  it when it lands. */
+    private val tokenHighlightVersions = HashMap<Pair<Int, Int>, Long>()
+    private var highlightVersion = 0L
+
+    /** Invalidates in-flight or shown batch colors on load, release, or an
+     *  account/toggle invalidation. */
+    private var highlightEpoch = 0L
 
     /** Identifies the latest [load]; a highlight result from an older load
      *  is ignored even if its loader did not stop on cancellation. */
@@ -152,6 +167,17 @@ internal class WordLookupSession(
         lookup.onJitenStateChanged = { surface, kinds ->
             updateJitenHighlight(surface, kinds)
         }
+        jitenChanges?.let { changes ->
+            changesJob = scope.launch {
+                try {
+                    changes.collect { clearJitenHighlights() }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Jiten highlight observer stopped: ${e.javaClass.simpleName}")
+                }
+            }
+        }
     }
 
     /** Box every token of [lines] (screen coordinates), the frame they were
@@ -164,11 +190,15 @@ internal class WordLookupSession(
         highlightsJob?.cancel()
         highlightsJob = null
         loadId++
+        highlightEpoch++
         tokenHighlights = emptyMap()
+        tokenHighlightVersions.clear()
         this.lines = lines
         lookup.setFrame(screenshotPath, capturedAtMs)
         pending = true
         val thisLoad = loadId
+        val batchEpoch = highlightEpoch
+        val batchVersion = highlightVersion
         job = scope.launch {
             val tokens = try {
                 withContext(Dispatchers.Default) {
@@ -200,15 +230,22 @@ internal class WordLookupSession(
             val loader = jitenHighlights ?: return@launch
             if (closed || thisLoad != loadId) return@launch
             highlightsJob = scope.launch {
-                val colors = try {
+                val batch = try {
                     loader(this@WordLookupSession.lines, tokens)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
-                    emptyMap()
+                    JitenHighlightResult.EMPTY
                 }
-                if (closed || thisLoad != loadId) return@launch
-                tokenHighlights = colors
+                if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
+                if (batch.colors.isEmpty()) return@launch
+                if (!batch.isCurrent()) return@launch
+                if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
+                val merged = tokenHighlights.toMutableMap()
+                for ((key, color) in batch.colors) {
+                    if ((tokenHighlightVersions[key] ?: 0L) <= batchVersion) merged[key] = color
+                }
+                tokenHighlights = merged
                 applyHighlights()
             }
         }
@@ -257,25 +294,44 @@ internal class WordLookupSession(
 
     /** A Jiten state change for the word [surface] (a review, a status
      *  action): recolor every box showing that surface, or drop their
-     *  highlight for null/[kinds] with no highlight color. */
+     *  highlight for null/[kinds] with no highlight color. Newer than any
+     *  batch already in flight, including an explicit clear. */
     fun updateJitenHighlight(surface: String, kinds: List<JitenStatusKind>?) {
         if (closed) return
         val color = kinds?.let { jitenBoxHighlightColor(it) }
         var changed = false
+        var updated: MutableMap<Pair<Int, Int>, Int>? = null
+        val version = ++highlightVersion
         for (box in boxes) {
             if (box.surface != surface) continue
             val key = box.lineIndex to box.tokenIndex
+            tokenHighlightVersions[key] = version
             if (color == null) {
                 if (tokenHighlights.containsKey(key)) {
-                    tokenHighlights = tokenHighlights - key
+                    val map = updated ?: tokenHighlights.toMutableMap().also { updated = it }
+                    map.remove(key)
                     changed = true
                 }
             } else if (tokenHighlights[key] != color) {
-                tokenHighlights = tokenHighlights + (key to color)
+                val map = updated ?: tokenHighlights.toMutableMap().also { updated = it }
+                map[key] = color
                 changed = true
             }
         }
+        updated?.let { tokenHighlights = it }
         if (changed) applyHighlights()
+    }
+
+    /** Clear every Jiten highlight and invalidate a batch in flight (account
+     *  rotation/disconnect or the status display being switched off). */
+    private fun clearJitenHighlights() {
+        if (closed) return
+        highlightEpoch++
+        highlightsJob?.cancel()
+        highlightsJob = null
+        tokenHighlights = emptyMap()
+        tokenHighlightVersions.clear()
+        view.setHighlights(emptyMap())
     }
 
     /** The box of the word [surface] nearest to ([x], [y]), no farther from
@@ -473,10 +529,14 @@ internal class WordLookupSession(
         if (closed) return
         closed = true
         loadId++
+        highlightEpoch++
         job?.cancel()
         highlightsJob?.cancel()
         highlightsJob = null
+        changesJob?.cancel()
+        changesJob = null
         tokenHighlights = emptyMap()
+        tokenHighlightVersions.clear()
         view.setHighlights(emptyMap())
         pending = false
         lookup.onJitenStateChanged = null

@@ -36,6 +36,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -1070,7 +1072,8 @@ class WordLookupSessionTest {
     // ── Jiten highlights ────────────────────────────────────────────────
 
     private fun highlightSession(
-        highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> Map<Pair<Int, Int>, Int>,
+        jitenChanges: Flow<Unit>? = null,
+        highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult,
     ): Pair<WordLookupSession, WordBoxesView> {
         val v = WordBoxesView(overlayThemedContext(ctx))
         val s = WordLookupSession(
@@ -1088,9 +1091,13 @@ class WordLookupSessionTest {
             onEnded = {},
             onBoxesSettled = { settled += it },
             jitenHighlights = highlightLoader,
+            jitenChanges = jitenChanges,
         )
         return s to v
     }
+
+    private fun colors(vararg pairs: Pair<Pair<Int, Int>, Int>): JitenHighlightResult =
+        JitenHighlightResult(mapOf(*pairs), current = { true })
 
     private fun settleSession(s: WordLookupSession) {
         val deadline = System.currentTimeMillis() + 3000
@@ -1111,13 +1118,17 @@ class WordLookupSessionTest {
         shadowOf(Looper.getMainLooper()).idle()
     }
 
+    private fun idle() {
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     @Test fun `Jiten highlights apply after boxes land and survive relocate and status updates`() {
         val started = CompletableDeferred<Unit>()
         val gate = CompletableDeferred<Unit>()
         val (s, v) = highlightSession { _, _ ->
             started.complete(Unit)
             gate.await()
-            mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+            colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
         }
         try {
             s.load(listOf(helloWorld), null, 0L)
@@ -1180,9 +1191,9 @@ class WordLookupSessionTest {
             if (++calls == 1) {
                 firstStarted.complete(Unit)
                 withContext(NonCancellable) { firstGate.await() }
-                mapOf((0 to 0) to Color.RED)
+                colors((0 to 0) to Color.RED)
             } else {
-                mapOf((0 to 0) to Color.BLUE)
+                colors((0 to 0) to Color.BLUE)
             }
         }
         try {
@@ -1236,9 +1247,115 @@ class WordLookupSessionTest {
         }
     }
 
+    @Test fun `colors whose eligibility check fails at publication are not applied`() {
+        var called = false
+        val (s, v) = highlightSession { _, _ ->
+            called = true
+            JitenHighlightResult(
+                colors = mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE),
+                current = { false },
+            )
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("loader ran") { called }
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertTrue("ineligible colors are not painted", v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `account or toggle invalidations clear shown colors and block in-flight colors`() {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var call = 0
+        val (s, v) = highlightSession(
+            highlightLoader = { _, _ ->
+                if (++call == 1) {
+                    colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+                } else {
+                    started.complete(Unit)
+                    withContext(NonCancellable) { gate.await() }
+                    colors((0 to 0) to Color.BLUE)
+                }
+            },
+            jitenChanges = changes,
+        )
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("first highlights applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
+
+            changes.tryEmit(Unit)
+            awaitHighlight("invalidation clears shown colors") {
+                v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty()
+            }
+
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("in-flight loader starts") { started.isCompleted }
+            changes.tryEmit(Unit)
+            repeat(10) { idle(); Thread.sleep(5) }
+            gate.complete(Unit)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertTrue("an invalidated in-flight batch is not painted", v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+        } finally {
+            s.release()
+        }
+        // After release the invalidation collector is gone.
+        changes.tryEmit(Unit)
+        repeat(5) { idle(); Thread.sleep(5) }
+        assertTrue(v.field<Map<Int, Int>>("highlights").isEmpty())
+    }
+
+    @Test fun `status updates while the initial batch is pending survive it including explicit clears`() {
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val three = line("hello world third", 300, (0 until 17).map { 100 + it * 20 })
+        val (s, v) = highlightSession { _, _ ->
+            started.complete(Unit)
+            gate.await()
+            colors(
+                (0 to 0) to JITEN_COLOR_NEW,
+                (0 to 1) to JITEN_COLOR_NEW,
+                (0 to 2) to JITEN_COLOR_NEW,
+            )
+        }
+        try {
+            s.load(listOf(three), null, 0L)
+            settleSession(s)
+            awaitHighlight("batch loader starts") { started.isCompleted }
+
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.MASTERED))
+            assertEquals(mapOf(1 to JITEN_COLOR_DUE), v.field<Map<Int, Int>>("highlights"))
+
+            gate.complete(Unit)
+            awaitHighlight("batch merges around newer updates") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(1 to JITEN_COLOR_DUE, 2 to JITEN_COLOR_NEW)
+            }
+            assertEquals(
+                "untouched word gets the batch color; updated and cleared words keep theirs",
+                mapOf((0 to 1) to JITEN_COLOR_DUE, (0 to 2) to JITEN_COLOR_NEW),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+        } finally {
+            s.release()
+        }
+    }
+
     @Test fun `a Jiten state callback from the lens controller recolors captured boxes`() {
         val (s, v) = highlightSession { _, _ ->
-            mapOf((0 to 0) to JITEN_COLOR_NEW)
+            colors((0 to 0) to JITEN_COLOR_NEW)
         }
         try {
             s.load(listOf(helloWorld), null, 0L)

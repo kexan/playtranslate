@@ -13,11 +13,15 @@ import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngines
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.DictionaryEntry
-import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.headwordDisplay
 import com.playtranslate.model.selectHeadword
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 
 /** JitenReader's default outline palette: purple new, amber learning, red
@@ -45,36 +49,90 @@ internal fun jitenBoxHighlightColor(states: List<Int>?, tracked: Boolean): Int? 
     jitenBoxHighlightColor(jitenStatusKinds(states, tracked))
 
 /**
+ * One highlight load's colors, plus a check that the account session and
+ * eligibility they were resolved under are still current at publication.
+ * [isCurrent] is false for [EMPTY] and catches non-cancellation failures.
+ */
+internal class JitenHighlightResult(
+    val colors: Map<Pair<Int, Int>, Int>,
+    private val current: suspend () -> Boolean = { false },
+) {
+    suspend fun isCurrent(): Boolean = try {
+        current()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
+
+    companion object {
+        val EMPTY = JitenHighlightResult(emptyMap())
+    }
+}
+
+/**
  * Resolves the Jiten status of the words boxed in a Definitions capture and
  * returns the outline color (keyed by `(lineIndex, tokenIndex)`) for the
  * states JitenReader paints. The local dictionary gives each token its
  * identity (the same identity the word detail and drag lens use), and the
  * repository resolves and reads the states in batches. Non-JA captures, an
- * unconfigured key, the display toggle, and every failure degrade to no
- * highlights; cancellation still propagates.
+ * unconfigured key, the display toggle, non-authoritative/failed state
+ * reads, and every failure degrade to no highlights; cancellation still
+ * propagates.
  */
 internal class JitenOverlayHighlighter(
     context: Context,
     private val prefs: Prefs = Prefs(context),
     private val repository: JitenRepository? = null,
-    private val lookup: (suspend (String, String?) -> DictionaryResponse?)? = null,
 ) {
     private val appContext: Context = context.applicationContext ?: context
+
+    /** JA, a configured key and the status display toggle are all on. */
+    suspend fun isEligible(sourceLangId: SourceLangId): Boolean {
+        if (sourceLangId != SourceLangId.JA) return false
+        return try {
+            prefs.jitenApiKey.isNotBlank() && prefs.jitenShowStatus
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Emits when highlights may need clearing: a Jiten account change and
+     *  the status display/API key preference changing. The initial flow
+     *  states are dropped as a seed, not a change. */
+    fun changes(sourceLangId: SourceLangId): Flow<Unit> {
+        if (sourceLangId != SourceLangId.JA) return emptyFlow()
+        return merge(
+            prefs.observe(Prefs.KEY_JITEN_SHOW_STATUS, Prefs.KEY_JITEN_API_KEY).drop(1),
+            flow {
+                val configured = try {
+                    prefs.jitenApiKey.isNotBlank()
+                } catch (_: Throwable) {
+                    false
+                }
+                // No colors can have been shown without a configured key.
+                if (!configured) return@flow
+                val repo = repository ?: JitenRepository.get(appContext)
+                repo.accountChanges.drop(1).collect { emit(Unit) }
+            },
+        )
+    }
 
     suspend fun highlights(
         sourceLangId: SourceLangId,
         lines: List<OcrManager.OcrLine>,
         tokens: List<List<TokenSpan>>,
-    ): Map<Pair<Int, Int>, Int> {
+    ): JitenHighlightResult {
         return try {
-            if (sourceLangId != SourceLangId.JA) return emptyMap()
-            if (prefs.jitenApiKey.isBlank() || !prefs.jitenShowStatus) return emptyMap()
+            if (!isEligible(sourceLangId)) return JitenHighlightResult.EMPTY
             withContext(Dispatchers.IO) { load(sourceLangId, lines, tokens) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.w(TAG, "Jiten highlights unavailable: ${e.javaClass.simpleName}")
-            emptyMap()
+            JitenHighlightResult.EMPTY
         }
     }
 
@@ -82,7 +140,7 @@ internal class JitenOverlayHighlighter(
         sourceLangId: SourceLangId,
         lines: List<OcrManager.OcrLine>,
         tokens: List<List<TokenSpan>>,
-    ): Map<Pair<Int, Int>, Int> {
+    ): JitenHighlightResult {
         val entryCache = HashMap<Pair<String, String?>, DictionaryEntry?>()
         val identityCache = HashMap<Triple<String, String, String?>, JitenWordIdentity?>()
         val slotsByIdentity = LinkedHashMap<JitenWordIdentity, MutableList<Pair<Int, Int>>>()
@@ -117,20 +175,31 @@ internal class JitenOverlayHighlighter(
                     .add(lineIndex to tokenIndex)
             }
         }
-        if (slotsByIdentity.isEmpty()) return emptyMap()
+        if (slotsByIdentity.isEmpty()) return JitenHighlightResult.EMPTY
 
         val repo = repository ?: JitenRepository.get(appContext)
-        val session = repo.session() ?: return emptyMap()
+        val session = repo.session() ?: return JitenHighlightResult.EMPTY
+        if (!isEligible(sourceLangId)) return JitenHighlightResult.EMPTY
         val resolved = repo.resolveStatuses(session, slotsByIdentity.keys.toList())
-            .getOrNull() ?: return emptyMap()
+            .getOrNull() ?: return JitenHighlightResult.EMPTY
+        if (!isEligible(sourceLangId) || !repo.isAccountCurrent(session)) {
+            return JitenHighlightResult.EMPTY
+        }
 
-        val result = LinkedHashMap<Pair<Int, Int>, Int>()
+        val colors = LinkedHashMap<Pair<Int, Int>, Int>()
         for ((identity, slots) in slotsByIdentity) {
             val snapshot = resolved[identity]?.snapshot ?: continue
+            // A state read that failed (or was superseded) leaves a
+            // non-authoritative cached snapshot; keep the default outline
+            // rather than paint a possibly stale cached color.
+            if (!snapshot.authoritative) continue
             val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
-            for (slot in slots) result[slot] = color
+            for (slot in slots) colors[slot] = color
         }
-        return result
+        if (colors.isEmpty()) return JitenHighlightResult.EMPTY
+        return JitenHighlightResult(colors) {
+            isEligible(sourceLangId) && repo.isAccountCurrent(session)
+        }
     }
 
     private suspend fun lookupEntry(
@@ -139,12 +208,9 @@ internal class JitenOverlayHighlighter(
         reading: String?,
     ): DictionaryEntry? {
         return try {
-            val response = if (lookup != null) {
-                lookup(lookupForm, reading)
-            } else {
-                SourceLanguageEngines.get(appContext, sourceLangId).lookup(lookupForm, reading)
-            }
-            response?.entries?.firstOrNull()
+            SourceLanguageEngines.get(appContext, sourceLangId)
+                .lookup(lookupForm, reading)
+                ?.entries?.firstOrNull()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
