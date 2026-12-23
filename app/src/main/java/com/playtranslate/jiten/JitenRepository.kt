@@ -9,6 +9,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,6 +47,11 @@ class JitenRepository(
     private val generation = AtomicLong(0)
     private val deckRevision = AtomicLong(0)
     private val syncMutex = Mutex()
+    private val _accountChanges = MutableStateFlow(0L)
+
+    /** Emits the account generation after every account switch/disconnect so
+     *  already-open pages can clear controls bound to the old session. */
+    val accountChanges: StateFlow<Long> = _accountChanges.asStateFlow()
 
     val isConfigured: Boolean
         get() = prefs.jitenApiKey.isNotBlank()
@@ -84,6 +92,7 @@ class JitenRepository(
                 }
                 generation.incrementAndGet()
                 deckRevision.incrementAndGet()
+                _accountChanges.value = generation.get()
                 Result.success(Unit)
             }
         }
@@ -99,6 +108,7 @@ class JitenRepository(
                 }
                 generation.incrementAndGet()
                 deckRevision.incrementAndGet()
+                _accountChanges.value = generation.get()
                 withContext(Dispatchers.IO) { cache.clear() }
                 Result.success(Unit)
             }
@@ -181,7 +191,11 @@ class JitenRepository(
             ) {
                 return@withLock Result.success(null)
             }
-            val key = JitenKey(item.wordId, item.readingIndex)
+            // Zero is a real form index, not a fallback: require Jiten to
+            // echo an explicit index in its 0..255 range before caching it.
+            val readingIndex = item.readingIndex?.takeIf { it in 0..255 }
+                ?: return@withLock Result.success(null)
+            val key = JitenKey(item.wordId, readingIndex)
             withContext(Dispatchers.IO) {
                 cache.bindOwner(session.owner)
                 cache.putResolved(session.owner, cacheKey, key)

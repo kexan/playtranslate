@@ -203,6 +203,21 @@ class JitenChipsTest {
     }
 
     @Test
+    fun `missing reading index yields no chips or cache entry and no status request`() = runBlocking {
+        configure()
+        prefs.jitenShowFrequency = false
+        val session = repo.session()!!
+        transport.respond(200, """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10}]}""")
+
+        val chips = loadJitenChips(repo, session, prefs, identity)
+
+        assertEquals(JitenChips(), chips)
+        assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))
+        assertEquals(1, transport.calls.size)
+        assertTrue(transport.calls.none { it.url.endsWith("/reader/lookup-vocabulary") })
+    }
+
+    @Test
     fun `status failure shows synced tracked chip and nothing when untracked`() = runBlocking {
         configure()
         prefs.jitenShowFrequency = false
@@ -490,6 +505,41 @@ class JitenChipsTest {
             assertTrue(
                 transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
             )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `attach clears rendered chips when the account changes`() {
+        configure()
+        prefs.jitenShowFrequency = false
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0))
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+            )
+            awaitUntil("status and action chips rendered") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
+                    pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+            }
+
+            runBlocking { repo.disconnect().getOrThrow() }
+            awaitUntil("account change clears chips") {
+                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null &&
+                    pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
+                    !pillRow.isVisible
+            }
         } finally {
             scope.cancel()
         }

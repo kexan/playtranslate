@@ -51,6 +51,7 @@ fun jitenStatusKinds(states: List<Int>?, tracked: Boolean): List<JitenStatusKind
     val result = mutableListOf<JitenStatusKind>()
     if (primary != null) result.add(primary)
     if (7 in set && primary != JitenStatusKind.SUSPENDED) result.add(JitenStatusKind.SUSPENDED)
+    if (4 in set && primary != JitenStatusKind.DUE) result.add(JitenStatusKind.DUE)
     if (6 in set && primary != JitenStatusKind.REDUNDANT) result.add(JitenStatusKind.REDUNDANT)
     return result
 }

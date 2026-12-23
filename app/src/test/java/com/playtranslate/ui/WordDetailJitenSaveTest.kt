@@ -10,6 +10,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ProgressBar
+import android.widget.TextView
+import androidx.core.view.isVisible
 import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.Prefs
 import com.playtranslate.R
@@ -30,6 +32,7 @@ import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.Headword
 import com.playtranslate.model.Sense
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -80,6 +83,16 @@ class WordDetailJitenSaveTest {
             senses = listOf(Sense(listOf("to eat"), listOf("verb"), emptyList(), emptyList(), emptyList())),
         )
 
+        val EAT_EN = DictionaryEntry(
+            slug = "eat",
+            packId = 4L,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(Headword("eat", null)),
+            senses = listOf(Sense(listOf("to eat"), listOf("verb"), emptyList(), emptyList(), emptyList())),
+        )
+
         const val RESOLVED = """{"resolved":[{"word":"食べる","reading":"たべる","wordId":3,"readingIndex":0}]}"""
         const val ADDED = """{"success":true,"sentenceStored":null}"""
     }
@@ -93,14 +106,24 @@ class WordDetailJitenSaveTest {
         override fun close() {}
     }
 
+    private class FakeEnEngine : SourceLanguageEngine {
+        override val profile = SourceLanguageProfiles[SourceLangId.EN]
+        override suspend fun preload(): PreloadResult = PreloadResult.Success
+        override suspend fun tokenize(text: String): List<TokenSpan> = listOf(TokenSpan(text, text))
+        override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
+            if (word == "eat") DictionaryResponse(listOf(EAT_EN)) else null
+        override fun close() {}
+    }
+
     private class QuietUi : WordDetailBinder.Ui {
         var alive = true
+        val reviews = mutableListOf<WordDetailBinder.WordAnkiArgs>()
         override val isAlive: Boolean get() = alive
         override fun sentenceContext(): SentenceContext? = null
         override fun wordLens(): WordLensHost? = null
         override fun openDictionaryWord(word: String, reading: String?, surface: String?, lookupForm: String, lookupReading: String?) {}
         override fun openWordDetail(word: String, reading: String?, surface: String?, lookupForm: String, lookupReading: String?) {}
-        override fun openAnkiReview(args: WordDetailBinder.WordAnkiArgs) {}
+        override fun openAnkiReview(args: WordDetailBinder.WordAnkiArgs) { reviews += args }
         override fun openFieldMapping(result: AnkiSendResult.NeedsMapping, mode: CardMode, fallback: WordDetailBinder.WordAnkiArgs) {}
         override fun present(builder: OverlayAlert.Builder) {}
         override fun launchOneTap(
@@ -121,7 +144,11 @@ class WordDetailJitenSaveTest {
     private lateinit var binder: WordDetailBinder
     private val ui = QuietUi()
     private val engine = FakeEngine()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val failures = mutableListOf<Throwable>()
+    private val scope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate +
+            CoroutineExceptionHandler { _, e -> synchronized(failures) { failures += e } },
+    )
 
     private fun sp() = app.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
 
@@ -131,6 +158,8 @@ class WordDetailJitenSaveTest {
 
     @Before fun setUp() {
         sp().edit().clear().commit()
+        failures.clear()
+        ui.reviews.clear()
         dir = Files.createTempDirectory("word-jiten-save").toFile()
         prefs = Prefs(app, TestSecretCodec())
         prefs.sourceLang = "ja"
@@ -157,6 +186,7 @@ class WordDetailJitenSaveTest {
             idle()
         }
         SourceLanguageEngines.release(SourceLangId.JA)
+        SourceLanguageEngines.release(SourceLangId.EN)
         sp().edit().clear().commit()
         dir.deleteRecursively()
     }
@@ -176,7 +206,10 @@ class WordDetailJitenSaveTest {
     private val content: LinearLayout get() = root.findViewById(R.id.detailContent)
     private val jitenPill: FrameLayout get() = root.findViewById(R.id.btnWordAddToJiten)
 
-    private fun openWord(word: String) {
+    private fun all(v: View): List<View> =
+        listOf(v) + ((v as? ViewGroup)?.let { g -> (0 until g.childCount).flatMap { all(g.getChildAt(it)) } }.orEmpty())
+
+    private fun bindWord(word: String) {
         root = LayoutInflater.from(activity).inflate(R.layout.bottom_sheet_word_detail, null)
         activity.setContentView(root)
         binder = WordDetailBinder(
@@ -187,14 +220,29 @@ class WordDetailJitenSaveTest {
             jitenRepositoryOverride = repo,
         )
         binder.bind(root, WordDetailBinder.Args(word = word, reading = null, surface = null, screenshotPath = null))
+    }
+
+    private fun openWord(word: String) {
+        bindWord(word)
         awaitUntil("lookup answered and Jiten save pill shown") {
             jitenPill.visibility == View.VISIBLE &&
                 (0 until content.childCount).none { content.getChildAt(it) is ProgressBar }
         }
     }
 
+    private fun awaitDefinitionsAndAnki() {
+        awaitUntil("definitions and Anki are built") {
+            (0 until content.childCount).none { content.getChildAt(it) is ProgressBar } &&
+                all(root).any {
+                    it.id == R.id.tvGroupTitle &&
+                        (it as TextView).text == activity.getString(R.string.word_detail_group_definitions)
+                } &&
+                root.findViewById<View>(R.id.btnWordAddToAnki).isVisible
+        }
+    }
+
     @Test
-    fun `stale save completion after account change shows no toast and restores the pill`() {
+    fun `stale save completion after account change shows no toast and clears the pill`() {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
@@ -209,14 +257,68 @@ class WordDetailJitenSaveTest {
 
         runBlocking { repo.disconnect().getOrThrow() }
         gate.complete(Unit)
-        awaitUntil("save coroutine restored the pill") { jitenPill.isEnabled }
+        awaitUntil("stale completion clears the save pill") {
+            jitenPill.visibility != View.VISIBLE && !jitenPill.isEnabled
+        }
         repeat(5) {
             Thread.sleep(5)
             idle()
         }
 
         assertTrue("stale save must not show any outcome toast", ShadowToast.getTextOfLatestToast() == null)
-        assertTrue("pill is usable again", jitenPill.isEnabled)
+        assertFalse("stale completion must not restore the pill", jitenPill.isEnabled)
+        assertFalse("save pill stays hidden", jitenPill.isVisible)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `disconnect clears already rendered status chips and save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[0]]}""")
+        openWord("食べる")
+        awaitUntil("status chip is on screen") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null
+        }
+        assertTrue(jitenPill.isVisible)
+
+        runBlocking { repo.disconnect().getOrThrow() }
+        awaitUntil("account change clears status controls and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
+                jitenPill.visibility != View.VISIBLE
+        }
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `corrupted Jiten deck preference leaves Japanese definitions and Anki usable`() {
+        sp().edit().putString("jiten_deck_id", "not-an-int").commit()
+        bindWord("食べる")
+        awaitDefinitionsAndAnki()
+
+        assertTrue("no Jiten save pill on a corrupted deck pref", jitenPill.visibility != View.VISIBLE)
+        root.findViewById<View>(R.id.btnWordAddToAnki).performClick()
+        idle()
+        assertEquals(listOf("食べる"), ui.reviews.map { it.word })
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `corrupted Jiten deck preference is unread on a non-Japanese page`() {
+        prefs.sourceLang = "en"
+        engines[SourceLangId.EN] = FakeEnEngine()
+        sp().edit().putString("jiten_deck_id", "not-an-int").commit()
+        bindWord("eat")
+        awaitDefinitionsAndAnki()
+
+        assertTrue("no Jiten save pill for a non-Japanese page", jitenPill.visibility != View.VISIBLE)
+        root.findViewById<View>(R.id.btnWordAddToAnki).performClick()
+        idle()
+        assertEquals(listOf("eat"), ui.reviews.map { it.word })
+        assertTrue(failures.toString(), failures.isEmpty())
     }
 
     @Test

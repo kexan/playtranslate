@@ -116,6 +116,25 @@ class JitenSaveTest {
     }
 
     @Test
+    fun `incomplete resolve returns word not resolved without caching or add`() = runBlocking {
+        val session = repo.session()!!
+        for (body in listOf(
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10}]}""",
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10,"readingIndex":null}]}""",
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10,"readingIndex":256}]}""",
+        )) {
+            transport.respond(200, body)
+            assertEquals(
+                JitenSaveOutcome.WordNotResolved,
+                saveWordToJiten(repo, session, identity, "食べる。"),
+            )
+            assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))
+            assertTrue(noDeckWordPost())
+        }
+        assertEquals(3, transport.calls.size)
+    }
+
+    @Test
     fun `matched save with stored sentence returns added and marks the sentence`() = runBlocking {
         val session = repo.session()!!
         transport.respond(200, resolvedBody())

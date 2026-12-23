@@ -402,6 +402,34 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `resolve requires an explicit reading index in range and caches nothing otherwise`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val identity = JitenWordIdentity(123, "食べる", "たべる", "食べる")
+        val cacheKey = JitenCache.resolveKey(identity)
+
+        val invalidBodies = listOf(
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123}]}""",
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123,"readingIndex":null}]}""",
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123,"readingIndex":-1}]}""",
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123,"readingIndex":256}]}""",
+        )
+        for (body in invalidBodies) {
+            transport.respond(200, body)
+            assertNull("expected no key for $body", repo.resolve(session, identity))
+            assertNull(cache.resolved(session.owner, cacheKey))
+        }
+
+        // Explicit boundary indexes are accepted and cached.
+        val callsBefore = transport.calls.size
+        transport.respond(200, resolvedBody(123, "食べる", "たべる", 255))
+        assertEquals(JitenKey(123, 255), repo.resolve(session, identity))
+        assertEquals(JitenKey(123, 255), cache.resolved(session.owner, cacheKey))
+        assertEquals(callsBefore + 1, transport.calls.size)
+    }
+
+    @Test
     fun `resolve rotation while response is gated throws account changed and caches nothing`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

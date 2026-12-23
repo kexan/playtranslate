@@ -33,6 +33,7 @@ import com.playtranslate.themeColor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -104,25 +105,19 @@ object JitenWordDetail {
         if (sourceLangId != SourceLangId.JA || identity == null) return
 
         scope.launch {
-            val loaded = try {
+            try {
                 val session = repository.session() ?: return@launch
                 val chips = withContext(Dispatchers.IO) {
                     loadJitenChips(repository, session, prefs, identity)
                 }
-                if (!isAlive() || !repository.isAccountCurrent(session)) return@launch
-                session to chips
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                return@launch
-            }
-            val (session, chips) = loaded
-            withContext(Dispatchers.Main) {
-                if (!isAlive() || !repository.isAccountCurrent(session)) return@withContext
-                removeJitenChips(badgeRow)
+                val shown = withContext(Dispatchers.Main) {
+                    if (!isAlive() || !repository.isAccountCurrent(session)) return@withContext false
+                    removeJitenChips(badgeRow)
+                    var rendered = false
 
-                val statusText = jitenStatusText(ctx, chips.status)
-                if (statusText != null) {
+                    val statusText = jitenStatusText(ctx, chips.status)
+                    if (statusText != null) {
+                        rendered = true
                     // The status pill is passive: it only names the current
                     // state. A separate, visibly named action pill performs
                     // the write so the tap's effect matches its label.
@@ -227,6 +222,7 @@ object JitenWordDetail {
 
                 val rank = chips.frequencyRank
                 if (rank != null) {
+                    rendered = true
                     val frequencyPill = buildJitenPill(
                         ctx,
                         ctx.getString(R.string.jiten_frequency_chip, rank),
@@ -234,7 +230,24 @@ object JitenWordDetail {
                     )
                     addJitenChip(ctx, badgeRow, frequencyPill)
                 }
-                badgeRow.isVisible = badgeRow.isNotEmpty()
+                    badgeRow.isVisible = badgeRow.isNotEmpty()
+                    rendered
+                }
+                if (shown) {
+                    // The page can outlive an account switch: clear the chips
+                    // that rendered the old session instead of leaving its
+                    // status and action controls on screen.
+                    repository.accountChanges.first { it != session.generation }
+                    if (isAlive()) {
+                        withContext(Dispatchers.Main) {
+                            if (isAlive()) removeJitenChips(badgeRow)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                return@launch
             }
         }
     }

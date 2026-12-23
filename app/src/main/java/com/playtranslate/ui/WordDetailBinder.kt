@@ -69,6 +69,7 @@ import com.playtranslate.model.selectHeadword
 import com.playtranslate.model.unambiguousFallbackPos
 import com.playtranslate.themeColor
 import com.playtranslate.translation.ChineseScriptConverter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -525,6 +526,28 @@ class WordDetailBinder(
         explain = null
     }
 
+    /** Whether the page should offer the Jiten save pill right now. Gates by
+     *  language and identity before touching Jiten preferences, and keeps a
+     *  malformed preference from taking the rest of the word page down. */
+    private fun jitenSaveEligible(
+        prefs: Prefs,
+        sourceLangId: SourceLangId,
+        identity: JitenWordIdentity?,
+    ): Boolean {
+        if (sourceLangId != SourceLangId.JA || identity == null) return false
+        return try {
+            showJitenWordAction(
+                prefs.jitenApiKey.isNotBlank(),
+                prefs.jitenDeckId,
+                sourceLangId,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** The lens for a word tapped in the Definitions card's text; null
      *  before the card is built and where the host gives it no window. */
     @androidx.annotation.VisibleForTesting
@@ -804,44 +827,111 @@ class WordDetailBinder(
             )
 
             val identity = pageJitenIdentity
-            val showJiten = showJitenWordAction(
-                prefs.jitenApiKey.isNotBlank(),
-                prefs.jitenDeckId,
-                sourceLangId,
-            ) && identity != null
-            if (showJiten) {
-                btnAddJiten.isVisible = true
-                content.setPadding(
-                    content.paddingLeft,
-                    content.paddingTop,
-                    content.paddingRight,
-                    ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance),
-                )
-                val jitenPill = JitenSavePill(btnAddJiten)
-                btnAddJiten.setOnClickListener {
-                    if (!btnAddJiten.isEnabled) return@setOnClickListener
-                    val appCtx = ctx.applicationContext
-                    scope.launch {
-                        try {
-                            jitenPill.setLoading(true)
-                            val repo = jitenRepositoryOverride ?: JitenRepository.get(appCtx)
-                            val session = repo.session() ?: return@launch
-                            val saved = saveWordToJiten(
-                                repo, session, identity, ankiSentence().original,
-                            )
-                            withContext(Dispatchers.Main) {
-                                if (ui.isAlive && repo.isDeckCurrent(session)) {
-                                    Toast.makeText(
-                                        ctx,
-                                        jitenSaveOutcomeRes(saved),
-                                        Toast.LENGTH_SHORT,
-                                    ).show()
+            if (sourceLangId == SourceLangId.JA && identity != null) {
+                val jitenIdentity = identity
+                if (jitenSaveEligible(prefs, sourceLangId, jitenIdentity)) {
+                    val baseBottomPadding = content.paddingBottom
+                    val twoPillsBottomPadding =
+                        ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance)
+                    btnAddJiten.isVisible = true
+                    content.setPadding(
+                        content.paddingLeft,
+                        content.paddingTop,
+                        content.paddingRight,
+                        twoPillsBottomPadding,
+                    )
+                    val jitenPill = JitenSavePill(btnAddJiten)
+                    val repo = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext)
+                    var saving = false
+                    btnAddJiten.setOnClickListener {
+                        if (!btnAddJiten.isEnabled || saving) return@setOnClickListener
+                        saving = true
+                        jitenPill.setLoading(true)
+                        scope.launch {
+                            try {
+                                val session = repo.session() ?: return@launch
+                                val saved = saveWordToJiten(
+                                    repo, session, jitenIdentity, ankiSentence().original,
+                                )
+                                withContext(Dispatchers.Main) {
+                                    if (ui.isAlive && repo.isDeckCurrent(session)) {
+                                        Toast.makeText(
+                                            ctx,
+                                            jitenSaveOutcomeRes(saved),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                }
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Throwable) {
+                                // Optional Jiten action: a preference/storage
+                                // error must not take the word page down.
+                            } finally {
+                                withContext(NonCancellable + Dispatchers.Main) {
+                                    saving = false
+                                    if (ui.isAlive &&
+                                        jitenSaveEligible(prefs, sourceLangId, jitenIdentity)
+                                    ) {
+                                        btnAddJiten.isVisible = true
+                                        jitenPill.setLoading(false)
+                                        content.setPadding(
+                                            content.paddingLeft,
+                                            content.paddingTop,
+                                            content.paddingRight,
+                                            twoPillsBottomPadding,
+                                        )
+                                    } else {
+                                        btnAddJiten.isVisible = false
+                                        jitenPill.setLoading(false)
+                                        btnAddJiten.isEnabled = false
+                                        content.setPadding(
+                                            content.paddingLeft,
+                                            content.paddingTop,
+                                            content.paddingRight,
+                                            baseBottomPadding,
+                                        )
+                                    }
                                 }
                             }
-                        } finally {
-                            withContext(NonCancellable + Dispatchers.Main) {
-                                jitenPill.setLoading(false)
+                        }
+                    }
+                    // Account changes or disconnects invalidate the save pill
+                    // rendered for the old session: clear it when it is no
+                    // longer eligible, refresh it when it is.
+                    scope.launch {
+                        try {
+                            repo.accountChanges.collect {
+                                withContext(Dispatchers.Main) {
+                                    if (!ui.isAlive) return@withContext
+                                    if (jitenSaveEligible(prefs, sourceLangId, jitenIdentity)) {
+                                        btnAddJiten.isVisible = true
+                                        content.setPadding(
+                                            content.paddingLeft,
+                                            content.paddingTop,
+                                            content.paddingRight,
+                                            twoPillsBottomPadding,
+                                        )
+                                        if (!saving) {
+                                            jitenPill.setLoading(false)
+                                        }
+                                    } else if (!saving) {
+                                        btnAddJiten.isVisible = false
+                                        jitenPill.setLoading(false)
+                                        btnAddJiten.isEnabled = false
+                                        content.setPadding(
+                                            content.paddingLeft,
+                                            content.paddingTop,
+                                            content.paddingRight,
+                                            baseBottomPadding,
+                                        )
+                                    }
+                                }
                             }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            return@launch
                         }
                     }
                 }

@@ -97,7 +97,8 @@ data class JitenResolvedWord(
     val word: String = "",
     val reading: String = "",
     val wordId: Int = 0,
-    val readingIndex: Int = 0,
+    /** Jiten's form index (0..255); null when the response omitted it. */
+    val readingIndex: Int? = null,
 )
 
 @Serializable
