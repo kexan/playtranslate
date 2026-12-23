@@ -16,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 
 /** Thrown when a token/session no longer denotes the current account/deck. */
@@ -235,6 +236,134 @@ class JitenRepository(
         }
     }
 
+    /** Resolve [identity] and read its status through the batch path. */
+    suspend fun resolveStatus(
+        session: JitenSession,
+        identity: JitenWordIdentity,
+    ): Result<JitenResolvedStatus?> =
+        resolveStatuses(session, listOf(identity)).map { it[identity] }
+
+    /**
+     * Resolve [identities] to Jiten keys using cached resolutions first, then
+     * batch-resolving only the misses, and read their current states in one
+     * batch. Every echoed resolver row must match the identity's pack id,
+     * word and reading, and carry an explicit readingIndex in 0..255 before it
+     * is trusted or cached. Cache updates happen under [stateLock] only while
+     * [session] is current. A failed state read-back degrades to cached,
+     * non-authoritative snapshots (matching [status]); account rotation or a
+     * resolver failure remains a failed result.
+     */
+    suspend fun resolveStatuses(
+        session: JitenSession,
+        identities: List<JitenWordIdentity>,
+    ): Result<Map<JitenWordIdentity, JitenResolvedStatus>> {
+        val unique = identities.distinct()
+        var stale = false
+        val resolved = LinkedHashMap<JitenWordIdentity, JitenKey>()
+        stateLock.withLock {
+            if (!isAccountCurrentLocked(session)) {
+                stale = true
+                return@withLock
+            }
+            withContext(Dispatchers.IO) {
+                for (identity in unique) {
+                    cache.resolved(session.owner, JitenCache.resolveKey(identity))?.let {
+                        resolved[identity] = it
+                    }
+                }
+            }
+        }
+        if (stale) return Result.failure(JitenAccountChangedException())
+
+        val missing = unique.filter { it !in resolved }
+        val newlyResolved = LinkedHashMap<JitenWordIdentity, JitenKey>()
+        if (missing.isNotEmpty()) {
+            val pairs = missing.map { JitenResolvePair(it.word, it.reading ?: "") }
+            val resolveResponse = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+                client.resolveWords(session.apiKey, pairs)
+            }
+            if (resolveResponse.isFailure) {
+                val error = resolveResponse.exceptionOrNull()!!
+                return stateLock.withLock {
+                    if (!isAccountCurrentLocked(session) || error is JitenAccountChangedException) {
+                        Result.failure(JitenAccountChangedException())
+                    } else {
+                        Result.failure(error)
+                    }
+                }
+            }
+            val remaining = resolveResponse.getOrThrow().toMutableList()
+            for (identity in missing) {
+                val echoIndex = remaining.indexOfFirst { row ->
+                    row.wordId == identity.packId &&
+                        row.word == identity.word &&
+                        row.reading == (identity.reading ?: "")
+                }
+                if (echoIndex < 0) continue
+                val row = remaining.removeAt(echoIndex)
+                // Zero is a real form index, not a fallback: require an
+                // explicit in-range index before trusting or caching.
+                val readingIndex = row.readingIndex?.takeIf { it in 0..255 } ?: continue
+                newlyResolved[identity] = JitenKey(row.wordId, readingIndex)
+            }
+        }
+        resolved.putAll(newlyResolved)
+
+        val uniqueKeys = unique.mapNotNull { resolved[it] }.distinct()
+        var fetchedStates: List<List<Int>>? = null
+        if (uniqueKeys.isNotEmpty()) {
+            val statesResponse = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+                client.lookupKnownStatesBatch(session.apiKey, uniqueKeys)
+            }
+            if (statesResponse.isSuccess) {
+                fetchedStates = statesResponse.getOrThrow()
+            } else if (statesResponse.exceptionOrNull() is JitenAccountChangedException) {
+                return Result.failure(JitenAccountChangedException())
+            }
+        }
+
+        return stateLock.withLock {
+            if (!isAccountCurrentLocked(session)) {
+                return@withLock Result.failure(JitenAccountChangedException())
+            }
+            withContext(Dispatchers.IO) {
+                val fetched = fetchedStates
+                if (newlyResolved.isNotEmpty() || fetched != null) {
+                    cache.bindOwner(session.owner)
+                }
+                for ((identity, key) in newlyResolved) {
+                    cache.putResolved(session.owner, JitenCache.resolveKey(identity), key)
+                }
+                val statesByKey = HashMap<JitenKey, List<Int>>()
+                if (fetched != null) {
+                    uniqueKeys.forEachIndexed { index, key ->
+                        val states = fetched[index]
+                        cache.putStates(session.owner, key, states)
+                        statesByKey[key] = states
+                    }
+                }
+                val hasSynced = cache.hasSynced(session.owner)
+                val result = LinkedHashMap<JitenWordIdentity, JitenResolvedStatus>()
+                for (identity in unique) {
+                    val key = resolved[identity] ?: continue
+                    val tracked = hasSynced && cache.isTracked(session.owner, key)
+                    val fresh = statesByKey[key]
+                    val snapshot = if (fresh != null) {
+                        JitenStatusSnapshot(fresh, tracked = tracked, authoritative = true)
+                    } else {
+                        JitenStatusSnapshot(
+                            states = cache.states(session.owner, key),
+                            tracked = tracked,
+                            authoritative = false,
+                        )
+                    }
+                    result[identity] = JitenResolvedStatus(key, snapshot)
+                }
+                Result.success(result)
+            }
+        }
+    }
+
     suspend fun frequency(session: JitenSession, key: JitenKey): JitenFrequency? = coroutineScope {
         var stale = false
         var fresh: JitenFrequencyCache? = null
@@ -359,6 +488,69 @@ class JitenRepository(
                         tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key),
                     ),
                 )
+            }
+        }
+    }
+
+    /**
+     * Submit one two-point FSRS review for [key] using a fresh UUID
+     * clientRequestId, then refresh the word's live state into the cache.
+     * A stale session is rejected without sending the review; a failed review
+     * request is a failure and never reports success. If the review succeeds
+     * but the read-back fails while the session is still current, returns
+     * success with a non-authoritative snapshot from cache (matching [status]);
+     * if the session rotated while awaiting the read-back, returns failure.
+     */
+    suspend fun reviewWord(
+        session: JitenSession,
+        key: JitenKey,
+        rating: JitenReviewRating,
+    ): Result<JitenStatusSnapshot?> {
+        val clientRequestId = UUID.randomUUID().toString()
+        val reviewResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+            client.reviewWord(session.apiKey, key, rating, clientRequestId)
+        }
+        if (reviewResult.isFailure) {
+            val error = reviewResult.exceptionOrNull()!!
+            return stateLock.withLock {
+                if (!isAccountCurrentLocked(session) || error is JitenAccountChangedException) {
+                    Result.failure(JitenAccountChangedException())
+                } else {
+                    Result.failure(error)
+                }
+            }
+        }
+        if (!stateLock.withLock { isAccountCurrentLocked(session) }) {
+            return Result.failure(JitenAccountChangedException())
+        }
+
+        val freshResult = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
+            client.lookupKnownStates(session.apiKey, key)
+        }
+        if (freshResult.exceptionOrNull() is JitenAccountChangedException) {
+            return Result.failure(JitenAccountChangedException())
+        }
+        val fresh = freshResult.getOrNull()
+        return stateLock.withLock {
+            if (!isAccountCurrentLocked(session)) {
+                return@withLock Result.failure(JitenAccountChangedException())
+            }
+            withContext(Dispatchers.IO) {
+                if (fresh != null) {
+                    cache.bindOwner(session.owner)
+                    cache.putStates(session.owner, key, fresh)
+                }
+                val tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key)
+                val snapshot = if (fresh != null) {
+                    JitenStatusSnapshot(fresh, tracked = tracked, authoritative = true)
+                } else {
+                    JitenStatusSnapshot(
+                        states = cache.states(session.owner, key),
+                        tracked = tracked,
+                        authoritative = false,
+                    )
+                }
+                Result.success<JitenStatusSnapshot?>(snapshot)
             }
         }
     }

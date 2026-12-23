@@ -25,6 +25,28 @@ data class JitenStatusUpdate(
     val tracked: Boolean,
 )
 
+/** Two-point FSRS grades for Jiten's `srs/review` endpoint. */
+enum class JitenReviewRating(val rating: Int) {
+    AGAIN(1),
+    GOOD(3);
+
+    val value: Int get() = rating
+}
+
+@Serializable
+data class JitenReviewRequest(
+    val wordId: Int,
+    val readingIndex: Int,
+    val rating: Int,
+    val clientRequestId: String,
+)
+
+/** A resolved Jiten key together with the status snapshot observed for it. */
+data class JitenResolvedStatus(
+    val key: JitenKey,
+    val snapshot: JitenStatusSnapshot,
+)
+
 /** One signed-in Jiten session. [generation] invalidates caches and
  *  in-flight reads when the account changes; [deckRevision] invalidates save
  *  tokens on any deck selection, so changing A → B → A cannot revive an old

@@ -85,6 +85,102 @@ class JitenClientTest {
         assertEquals(5, client.fetchStudyDecks("ak_test").single().userStudyDeckId)
     }
 
+    @Test fun `review posts rating and client request id with sanitized errors`() = runBlocking {
+        transport.respond(200, """{"success":true}""")
+        client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.AGAIN, "cid-1")
+        assertEquals("POST", transport.last.method)
+        assertEquals("https://api.jiten.moe/api/srs/review", transport.last.url)
+        assertEquals("ak_test", transport.last.headers["X-Api-Key"])
+        val body = transport.last.body!!
+        assertTrue(body.contains("\"wordId\":1358280"))
+        assertTrue(body.contains("\"readingIndex\":1"))
+        assertTrue(body.contains("\"rating\":1"))
+        assertTrue(body.contains("\"clientRequestId\":\"cid-1\""))
+        assertEquals(1, JitenReviewRating.AGAIN.rating)
+        assertEquals(3, JitenReviewRating.GOOD.rating)
+
+        transport.respond(200, """{"success":true}""")
+        client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.GOOD, "cid-2")
+        assertTrue(transport.last.body!!.contains("\"rating\":3"))
+        assertTrue(transport.last.body!!.contains("\"clientRequestId\":\"cid-2\""))
+
+        transport.respond(401, """{"secret":"do-not-copy"}""")
+        val e = runCatching {
+            client.reviewWord("ak_test", JitenKey(1, 0), JitenReviewRating.GOOD, "cid-3")
+        }.exceptionOrNull() as JitenApiException
+        assertEquals(401, e.statusCode)
+        assertFalse(e.message!!.contains("do-not-copy"))
+        assertNull(e.cause)
+    }
+
+    @Test fun `resolveWords batches pairs and preserves every echoed row`() = runBlocking {
+        transport.respond(
+            200,
+            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123,"readingIndex":1},{"word":"飲む","reading":"のむ","wordId":0,"readingIndex":0}]}""",
+        )
+        val rows = client.resolveWords(
+            "ak_test",
+            listOf(JitenResolvePair("食べる", "たべる"), JitenResolvePair("飲む", "のむ")),
+        )
+        assertEquals(2, rows.size)
+        assertEquals(123, rows[0].wordId)
+        assertEquals(1, rows[0].readingIndex)
+        assertEquals(0, rows[1].wordId)
+        assertEquals("POST", transport.last.method)
+        assertEquals("https://api.jiten.moe/api/user/vocabulary/resolve-words", transport.last.url)
+        assertEquals("ak_test", transport.last.headers["X-Api-Key"])
+        assertTrue(
+            transport.last.body!!.contains(
+                "\"pairs\":[{\"word\":\"食べる\",\"reading\":\"たべる\"},{\"word\":\"飲む\",\"reading\":\"のむ\"}]",
+            ),
+        )
+        assertFalse(transport.last.body!!.contains("\"parseWords\":true"))
+
+        val calls = transport.calls.size
+        assertTrue(client.resolveWords("ak_test", emptyList()).isEmpty())
+        assertEquals(calls, transport.calls.size)
+    }
+
+    @Test fun `lookupKnownStatesBatch sends all keys and requires one aligned row each`() = runBlocking {
+        transport.respond(200, """{"result":[[1,5],[],[]]}""")
+        val rows = client.lookupKnownStatesBatch(
+            "ak_test",
+            listOf(JitenKey(10, 0), JitenKey(20, 1), JitenKey(30, 2)),
+        )
+        assertEquals(listOf(listOf(1, 5), emptyList<Int>(), emptyList<Int>()), rows)
+        assertEquals("POST", transport.last.method)
+        assertEquals("https://api.jiten.moe/api/reader/lookup-vocabulary", transport.last.url)
+        assertEquals("ak_test", transport.last.headers["X-Api-Key"])
+        assertTrue(transport.last.body!!.contains("\"words\":[[10,0],[20,1],[30,2]]"))
+
+        val calls = transport.calls.size
+        assertEquals(emptyList<List<Int>>(), client.lookupKnownStatesBatch("ak_test", emptyList()))
+        assertEquals(calls, transport.calls.size)
+
+        for (body in listOf("{}", """{"result":[[1]]}""", """{"result":[[1],[2],[3],[4]]}""")) {
+            transport.respond(200, body)
+            val e = runCatching {
+                client.lookupKnownStatesBatch(
+                    "ak_test",
+                    listOf(JitenKey(1, 0), JitenKey(2, 0), JitenKey(3, 0)),
+                )
+            }.exceptionOrNull()
+            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
+            e as JitenApiException
+            assertEquals(200, e.statusCode)
+            assertFalse(e.message.orEmpty().contains(body))
+            assertNull(e.cause)
+        }
+
+        transport.respond(401, """{"secret":"do-not-copy"}""")
+        val unauthorized = runCatching {
+            client.lookupKnownStatesBatch("ak_test", listOf(JitenKey(1, 0)))
+        }.exceptionOrNull() as JitenApiException
+        assertEquals(401, unauthorized.statusCode)
+        assertFalse(unauthorized.message!!.contains("do-not-copy"))
+        assertNull(unauthorized.cause)
+    }
+
     @Test fun `lookup requires exactly one result row while accepting an empty inner row`() = runBlocking {
         transport.respond(200, """{"result":[[]]}""")
         assertEquals(emptyList<Int>(), client.lookupKnownStates("ak_test", JitenKey(123, 2)))

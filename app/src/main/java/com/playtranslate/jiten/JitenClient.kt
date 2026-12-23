@@ -30,22 +30,26 @@ class JitenClient(
     suspend fun fetchTrackedKeys(apiKey: String): List<JitenKey> =
         query(apiKey, "GET", "user/vocabulary/known-ids")
 
-    suspend fun lookupKnownStates(apiKey: String, key: JitenKey): List<Int> {
+    suspend fun lookupKnownStates(apiKey: String, key: JitenKey): List<Int> =
+        lookupKnownStatesBatch(apiKey, listOf(key)).single()
+
+    /** Batch authoritative known-state read. Exactly one result row must answer
+     *  every requested key in order; a missing/extra row is an incomplete or
+     *  misaligned response, never an authoritative empty state. */
+    suspend fun lookupKnownStatesBatch(apiKey: String, keys: List<JitenKey>): List<List<Int>> {
+        if (keys.isEmpty()) return emptyList()
         val payload = json.encodeToString(
-            JitenLookupVocabularyRequest(listOf(listOf(key.wordId, key.readingIndex))),
+            JitenLookupVocabularyRequest(keys.map { listOf(it.wordId, it.readingIndex) }),
         )
         val response = request(apiKey, "POST", "reader/lookup-vocabulary", payload)
         val decoded: JitenLookupVocabularyResponse = decode(response)
-        // Exactly one row answers the one requested word. A missing/extra row
-        // is an incomplete or misaligned response, never an authoritative
-        // empty state; the inner row may still be a valid empty list.
-        if (decoded.result.size != 1) {
+        if (decoded.result.size != keys.size) {
             throw JitenApiException(
                 response.code,
                 "Jiten lookup response was incomplete (HTTP ${response.code})",
             )
         }
-        return decoded.result.first()
+        return decoded.result
     }
 
     suspend fun fetchFrequency(apiKey: String, key: JitenKey): JitenFrequency =
@@ -59,12 +63,19 @@ class JitenClient(
      *  it to a [JitenKey]; null when Jiten resolved nothing with a positive
      *  id. */
     suspend fun resolveWord(apiKey: String, word: String, reading: String?): JitenResolvedWord? {
-        val payload = json.encodeToString(
-            JitenResolveWordsRequest(pairs = listOf(JitenResolvePair(word, reading ?: ""))),
-        )
+        val resolved = resolveWords(apiKey, listOf(JitenResolvePair(word, reading ?: "")))
+        return resolved.firstOrNull { it.wordId > 0 }
+    }
+
+    /** Batch resolve through `user/vocabulary/resolve-words`. Returns the
+     *  echoed rows as received; callers validate each echo against the
+     *  identity they sent before trusting or caching a key. */
+    suspend fun resolveWords(apiKey: String, pairs: List<JitenResolvePair>): List<JitenResolvedWord> {
+        if (pairs.isEmpty()) return emptyList()
+        val payload = json.encodeToString(JitenResolveWordsRequest(pairs = pairs))
         val decoded: JitenResolveWordsResponse =
             query(apiKey, "POST", "user/vocabulary/resolve-words", payload)
-        return decoded.resolved.firstOrNull { it.wordId > 0 }
+        return decoded.resolved
     }
 
     suspend fun addDeckWord(
@@ -90,6 +101,23 @@ class JitenClient(
             JitenSetVocabularyStateRequest(key.wordId, key.readingIndex, state),
         )
         request(apiKey, "POST", "srs/set-vocabulary-state", payload)
+    }
+
+    suspend fun reviewWord(
+        apiKey: String,
+        key: JitenKey,
+        rating: JitenReviewRating,
+        clientRequestId: String,
+    ) {
+        val payload = json.encodeToString(
+            JitenReviewRequest(
+                wordId = key.wordId,
+                readingIndex = key.readingIndex,
+                rating = rating.rating,
+                clientRequestId = clientRequestId,
+            ),
+        )
+        request(apiKey, "POST", "srs/review", payload)
     }
 
     private suspend fun request(
