@@ -13,7 +13,11 @@ import com.playtranslate.TestSecretCodec
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenResolvedStatus
 import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenStatusSnapshot
+import com.playtranslate.jiten.JitenStudyDeck
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
@@ -31,6 +35,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -169,9 +174,28 @@ class MagnifierLensJitenControllerTest {
     private fun jitenRow(): DefRow.Word =
         lens.shownRowsForTest().filterIsInstance<DefRow.Word>().first { it.data.word == "食べる" }
 
-    private fun awaitControls(expected: JitenControls) {
+    private fun currentControls(addable: Boolean, reviewable: Boolean = true): JitenControls =
+        JitenControls(
+            addable = addable,
+            reviewable = reviewable,
+            accountGeneration = repo.currentAccountGeneration(),
+            deckRevision = if (addable) repo.currentDeckRevision() else null,
+        )
+
+    private fun awaitControls(addable: Boolean, reviewable: Boolean = true) {
+        val expected = currentControls(addable, reviewable)
         awaitUntil("lens controls $expected") { jitenRow().jiten == expected }
     }
+
+    private fun addAction(): String = requireNotNull(jitenRow().jiten?.jitenAddAction())
+    private fun againAction(): String = requireNotNull(jitenRow().jiten?.jitenAgainAction())
+    private fun goodAction(): String = requireNotNull(jitenRow().jiten?.jitenGoodAction())
+
+    @Suppress("UNCHECKED_CAST")
+    private fun jitenStatusesForTest(): MutableMap<JitenWordIdentity, JitenResolvedStatus?> =
+        controller.javaClass.getDeclaredField("jitenStatuses")
+            .apply { isAccessible = true }.get(controller)
+            as MutableMap<JitenWordIdentity, JitenResolvedStatus?>
 
     @Test
     fun `review buttons stay and add hides once the word is in Jiten, with a refresh and box recolors`() {
@@ -180,9 +204,9 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, "{}")
         transport.respond(200, lookupBody(1))
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
-        lens.tapRowForTest(jitenRow().id, DefAction.JITEN_AGAIN)
+        lens.tapRowForTest(jitenRow().id, againAction())
 
         awaitUntil("review success toast") {
             ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_reviewed_again_toast)
@@ -195,7 +219,7 @@ class MagnifierLensJitenControllerTest {
         assertTrue(body, body.contains("\"rating\":1"))
         assertTrue(body, Regex("\"clientRequestId\":\"[0-9a-f-]{36}\"").containsMatchIn(body))
 
-        awaitControls(JitenControls(addable = false, reviewable = true))
+        awaitControls(addable = false)
         assertEquals(
             listOf("食べる" to listOf(JitenStatusKind.LEARNING)),
             stateChanges,
@@ -212,12 +236,12 @@ class MagnifierLensJitenControllerTest {
         transport.respondDelayed(200, "{}", gate) { entered.complete(Unit) }
         transport.respond(200, lookupBody(5))
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
         val id = jitenRow().id
-        lens.tapRowForTest(id, DefAction.JITEN_GOOD)
+        lens.tapRowForTest(id, goodAction())
         awaitUntil("review in flight") { entered.isCompleted }
-        lens.tapRowForTest(id, DefAction.JITEN_GOOD)
+        lens.tapRowForTest(id, goodAction())
         idle()
         assertEquals(1, transport.calls.count { it.url.endsWith("/srs/review") })
 
@@ -225,7 +249,7 @@ class MagnifierLensJitenControllerTest {
         awaitUntil("review success toast") {
             ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_reviewed_good_toast)
         }
-        awaitControls(JitenControls(addable = false, reviewable = true))
+        awaitControls(addable = false)
         assertEquals(1, transport.calls.count { it.url.endsWith("/srs/review") })
         assertEquals(
             listOf("食べる" to listOf(JitenStatusKind.MASTERED)),
@@ -239,14 +263,14 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, lookupBody(0))
         transport.respond(500, """{"error":"do not show"}""")
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
-        lens.tapRowForTest(jitenRow().id, DefAction.JITEN_AGAIN)
+        lens.tapRowForTest(jitenRow().id, againAction())
 
         awaitUntil("review failure toast") {
             ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_review_failed)
         }
-        assertEquals(JitenControls(addable = true, reviewable = true), jitenRow().jiten)
+        assertEquals(currentControls(addable = true), jitenRow().jiten)
         assertTrue("a failed review recolors nothing", stateChanges.isEmpty())
     }
 
@@ -261,12 +285,12 @@ class MagnifierLensJitenControllerTest {
         }
         transport.respond(200, lookupBody(5))
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
         val id = jitenRow().id
-        lens.tapRowForTest(id, DefAction.JITEN_ADD)
+        lens.tapRowForTest(id, addAction())
         awaitUntil("add in flight") { entered.isCompleted }
-        lens.tapRowForTest(id, DefAction.JITEN_ADD)
+        lens.tapRowForTest(id, addAction())
         idle()
         assertEquals(1, transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") })
 
@@ -281,7 +305,7 @@ class MagnifierLensJitenControllerTest {
         assertTrue(body, body.contains("\"readingIndex\":0"))
         assertTrue(body, body.contains("\"sentence\":\"**食べる**\""))
         assertTrue(body, body.contains("\"source\":\"PlayTranslate\""))
-        awaitControls(JitenControls(addable = false, reviewable = true))
+        awaitControls(addable = false)
         assertEquals(listOf("食べる" to listOf(JitenStatusKind.MASTERED)), stateChanges)
         assertEquals(4, transport.calls.size)
     }
@@ -294,9 +318,9 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, "{}", gate) { entered.complete(Unit) }
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
-        lens.tapRowForTest(jitenRow().id, DefAction.JITEN_GOOD)
+        lens.tapRowForTest(jitenRow().id, goodAction())
         awaitUntil("review in flight") { entered.isCompleted }
         runBlocking { repo.disconnect().getOrThrow() }
         awaitUntil("account change clears the lens controls") {
@@ -320,9 +344,9 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, """{"success":true}""", gate) { entered.complete(Unit) }
         startWordLookup()
-        awaitControls(JitenControls(addable = true, reviewable = true))
+        awaitControls(addable = true)
 
-        lens.tapRowForTest(jitenRow().id, DefAction.JITEN_ADD)
+        lens.tapRowForTest(jitenRow().id, addAction())
         awaitUntil("add in flight") { entered.isCompleted }
         runBlocking { repo.disconnect().getOrThrow() }
         awaitUntil("account change clears the lens controls") { jitenRow().jiten == null }
@@ -337,6 +361,135 @@ class MagnifierLensJitenControllerTest {
             1,
             transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
         )
+    }
+
+    @Test
+    fun `non-authoritative status leaves the add button hidden`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(500, """{"error":"unavailable"}""")
+        startWordLookup()
+        awaitUntil("non-authoritative status cached") { jitenStatusesForTest().isNotEmpty() }
+
+        val status = jitenStatusesForTest().values.single()!!
+        assertFalse("fallback is not authoritative", status.snapshot.authoritative)
+        assertNull("and has no live states", status.snapshot.states)
+        val controls = jitenRow().jiten
+        assertEquals(currentControls(addable = false), controls)
+    }
+
+    @Test
+    fun `add revalidates authoritative membership before writing`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        val add = addAction()
+        val statuses = jitenStatusesForTest()
+        val (identity, before) = statuses.entries.single()
+        statuses[identity] = before!!.copy(
+            snapshot = JitenStatusSnapshot(listOf(5), tracked = false, authoritative = true),
+        )
+        ShadowToast.reset()
+        val addCalls = transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") }
+
+        lens.tapRowForTest(jitenRow().id, add)
+
+        awaitUntil("rejected add toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_save_failed)
+        }
+        assertEquals(
+            addCalls,
+            transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") },
+        )
+    }
+
+    @Test
+    fun `add carries the sentence captured at tap time`() {
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate) {
+            entered.complete(Unit)
+        }
+        transport.respond(200, lookupBody(5))
+        startWordLookup()
+        awaitControls(addable = true)
+
+        lens.tapRowForTest(jitenRow().id, addAction())
+        // The coroutine has not run yet: changing the live sentence must not
+        // change the one the tapped action sends.
+        controller.javaClass.getDeclaredField("currentSentence")
+            .apply { isAccessible = true }.set(controller, null)
+        awaitUntil("add in flight") { entered.isCompleted }
+        gate.complete(Unit)
+        awaitUntil("save success toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_saved_word_with_sentence)
+        }
+        val add = transport.calls.single { it.url.endsWith("/srs/study-decks/9/words") }
+        val body = add.body!!
+        assertTrue(body, body.contains("\"sentence\":\"**食べる**\""))
+    }
+
+    @Test
+    fun `a queued review action from a previous account is rejected before dispatch`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        val staleReview = goodAction()
+        ShadowToast.reset()
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        assertEquals(1L, repo.currentAccountGeneration())
+        val reviewCalls = transport.calls.count { it.url.endsWith("/srs/review") }
+
+        // Before the observer repaints the rows, the live binding already
+        // rejects the old account's queued action.
+        lens.tapRowForTest(jitenRow().id, staleReview)
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        awaitControls(addable = false)
+        repeat(5) {
+            idle()
+            Thread.sleep(5)
+        }
+
+        assertEquals(reviewCalls, transport.calls.count { it.url.endsWith("/srs/review") })
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertTrue(staleReview != goodAction())
+    }
+
+    @Test
+    fun `a queued add action from a previous deck is rejected before dispatch`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        val staleAdd = addAction()
+        ShadowToast.reset()
+        val session = runBlocking { repo.session()!! }
+        assertTrue(runBlocking { repo.selectDeck(session, JitenStudyDeck(11, "Other", 2)) })
+        val addCalls = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+
+        // Before the observer repaints, the live deck revision rejects it.
+        lens.tapRowForTest(jitenRow().id, staleAdd)
+        awaitControls(addable = true)
+        // After the repaint, the rendered action's binding rejects it too.
+        lens.tapRowForTest(jitenRow().id, staleAdd)
+        repeat(5) {
+            idle()
+            Thread.sleep(5)
+        }
+
+        assertEquals(
+            addCalls,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertTrue(staleAdd != addAction())
     }
 
     private companion object {

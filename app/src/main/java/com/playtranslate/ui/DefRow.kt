@@ -2,12 +2,25 @@ package com.playtranslate.ui
 
 import com.playtranslate.model.aroundBuiltIn
 
+/** Binding carried by a rendered Jiten action: the account generation (and,
+ *  for Add, the deck revision) at the time it was drawn. A queued action whose
+ *  binding no longer matches the live repository is rejected before dispatch. */
+data class JitenActionBinding(
+    val accountGeneration: Long,
+    val deckRevision: Long? = null,
+)
+
 /** The compact lens row's Jiten actions: [addable] offers the Save-to-Jiten
  *  icon (the word is not already in Jiten and a deck is selected);
- *  [reviewable] offers the always-visible two-point review buttons. */
+ *  [reviewable] offers the always-visible two-point review buttons.
+ *  [accountGeneration]/[deckRevision] bind the rendered buttons to the
+ *  account and deck they were drawn for; null leaves component controls
+ *  unbound. */
 data class JitenControls(
     val addable: Boolean = false,
     val reviewable: Boolean = false,
+    val accountGeneration: Long? = null,
+    val deckRevision: Long? = null,
 )
 
 /**
@@ -257,10 +270,53 @@ internal object DefAction {
     const val EXPLAIN_RETRY = "explain:retry"
 
     /** The compact lens row's Jiten actions: save the word to Jiten, or
-     *  grade it with Jiten's two-point review (Don't know / Know). */
-    const val JITEN_ADD = "jiten-add"
-    const val JITEN_AGAIN = "jiten-again"
-    const val JITEN_GOOD = "jiten-good"
+     *  grade it with Jiten's two-point review (Don't know / Know). Their
+     *  bound forms carry the account generation (and deck revision for Add)
+     *  so a queued action from an old render cannot act on a new account or
+     *  deck. */
+    private const val JITEN = "jiten"
+    const val JITEN_ADD = "$JITEN:add"
+    const val JITEN_AGAIN = "$JITEN:again"
+    const val JITEN_GOOD = "$JITEN:good"
+
+    enum class JitenKind { ADD, AGAIN, GOOD }
+
+    data class JitenAction(val kind: JitenKind, val binding: JitenActionBinding? = null)
+
+    fun jitenAdd(accountGeneration: Long, deckRevision: Long): String =
+        "$JITEN_ADD:$accountGeneration:$deckRevision"
+
+    fun jitenAgain(accountGeneration: Long): String = "$JITEN_AGAIN:$accountGeneration"
+
+    fun jitenGood(accountGeneration: Long): String = "$JITEN_GOOD:$accountGeneration"
+
+    /** Parse [action] as one of the compact row's Jiten actions (bound or
+     *  unbound); null for any other action or a malformed binding. */
+    fun jitenAction(action: String): JitenAction? {
+        if (action == JITEN_ADD) return JitenAction(JitenKind.ADD)
+        if (action == JITEN_AGAIN) return JitenAction(JitenKind.AGAIN)
+        if (action == JITEN_GOOD) return JitenAction(JitenKind.GOOD)
+        val parts = action.split(':')
+        return when (parts.size) {
+            4 -> {
+                if (parts[0] != JITEN || parts[1] != "add") return null
+                val generation = parts[2].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                val deck = parts[3].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                JitenAction(JitenKind.ADD, JitenActionBinding(generation, deck))
+            }
+            3 -> {
+                if (parts[0] != JITEN) return null
+                val kind = when (parts[1]) {
+                    "again" -> JitenKind.AGAIN
+                    "good" -> JitenKind.GOOD
+                    else -> return null
+                }
+                val generation = parts[2].toLongOrNull()?.takeIf { it >= 0L } ?: return null
+                JitenAction(kind, JitenActionBinding(generation, null))
+            }
+            else -> null
+        }
+    }
 
     /**
      * Where a controller's cursor goes when the element it is on is gone
@@ -422,6 +478,29 @@ internal object DefAction {
 /** What names the pack's own definitions in [DefRow.Word.shutDictionaries].
  *  No dictionary's id or label starts with a NUL. */
 internal const val OWN_DICTIONARY_KEY = "\u0000own"
+
+/** The rendered action for a row's Add-to-Jiten button: bound to the account
+ *  generation and deck revision when [JitenControls] carries a binding, else
+ *  the unbound component action. Null when the row has no add button. */
+internal fun JitenControls.jitenAddAction(): String? {
+    if (!addable) return null
+    val generation = accountGeneration
+    val deck = deckRevision
+    return when {
+        generation != null && deck != null -> DefAction.jitenAdd(generation, deck)
+        generation == null && deck == null -> DefAction.JITEN_ADD
+        else -> null
+    }
+}
+
+/** The rendered action for the row's Don't know button, bound to the account
+ *  generation when present. Null when the row has no review buttons. */
+internal fun JitenControls.jitenAgainAction(): String? =
+    if (!reviewable) null else accountGeneration?.let { DefAction.jitenAgain(it) } ?: DefAction.JITEN_AGAIN
+
+/** The rendered action for the row's Know button, bound like [jitenAgainAction]. */
+internal fun JitenControls.jitenGoodAction(): String? =
+    if (!reviewable) null else accountGeneration?.let { DefAction.jitenGood(it) } ?: DefAction.JITEN_GOOD
 
 /**
  * A word page's imported rows around its built-in senses: the dictionaries

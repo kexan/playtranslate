@@ -1042,11 +1042,9 @@ internal class DefinitionDocument(
                     // The row's Jiten actions follow its definitions in the
                     // page; the stand-in places them under the row's head.
                     val jitenTop = top + min(40, rowHeightCssPx / 2)
-                    if (jiten.addable) out += DocTarget(row.id, DefAction.JITEN_ADD, 16, jitenTop, 40, 32)
-                    if (jiten.reviewable) {
-                        out += DocTarget(row.id, DefAction.JITEN_AGAIN, 64, jitenTop, 88, 32)
-                        out += DocTarget(row.id, DefAction.JITEN_GOOD, 160, jitenTop, 56, 32)
-                    }
+                    jiten.jitenAddAction()?.let { out += DocTarget(row.id, it, 16, jitenTop, 40, 32) }
+                    jiten.jitenAgainAction()?.let { out += DocTarget(row.id, it, 64, jitenTop, 88, 32) }
+                    jiten.jitenGoodAction()?.let { out += DocTarget(row.id, it, 160, jitenTop, 56, 32) }
                 }
             }
             top += rowHeightCssPx

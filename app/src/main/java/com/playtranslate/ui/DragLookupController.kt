@@ -205,6 +205,10 @@ class DragLookupController(
     private var jitenObservedAccount: Long? = null
     private var jitenObservedDeck: Long? = null
     private val jitenBusy = HashSet<JitenWordIdentity>()
+    /** The Jiten controls last sent to the lens, by identity, so a status or
+     *  deck refresh that changes none of them does not rebind the rows (and
+     *  cancel a speaking row or move the scroll). */
+    private var publishedJitenControls: Map<JitenWordIdentity, JitenControls?> = emptyMap()
     /** Fired after a review or add refreshes a word's status, with the word's
      *  surface and the states that decide its box outline. */
     var onJitenStateChanged: ((surface: String, kinds: List<JitenStatusKind>) -> Unit)? = null
@@ -370,6 +374,7 @@ class DragLookupController(
         magnifier.onExplainNeedsModel = { showAskNeedsLlm(alertTarget) }
         magnifier.onJitenAdd = { secondary -> requestJitenAdd(secondary) }
         magnifier.onJitenReview = { secondary, rating -> requestJitenReview(secondary, rating) }
+        magnifier.onJitenBindingValid = { binding -> isJitenBindingCurrent(binding) }
         observeJitenChanges()
     }
 
@@ -1902,23 +1907,31 @@ class DragLookupController(
         val sentence = currentSentence?.let { askSentence(it.text, Prefs(context).langContext()) }
         // Every row offers Anki, the word with no entry too: its card goes
         // with no definition ([SourceLensActions]).
-        fun section(p: PopupData) = LensSection(
+        val secondaries = res.secondaries()
+        val primaryJiten = jitenControlsFor(res.word)
+        val secondaryJiten = secondaries.map(::jitenControlsFor)
+        fun section(p: PopupData, jiten: JitenControls?) = LensSection(
             p.toLensData(), p.machineTranslatedLabel(), opens = true, anki = true,
             explain = sentence?.let { WordInSentence(it, p.word, p.reading, listOfNotNull(p.surface)) },
-            jiten = jitenControlsFor(p),
+            jiten = jiten,
         )
-        val secondaries = res.secondaries()
+        val controlsByIdentity = HashMap<JitenWordIdentity, JitenControls?>()
+        res.word.jitenIdentity()?.let { controlsByIdentity[it] = primaryJiten }
+        secondaries.forEachIndexed { i, p ->
+            p.jitenIdentity()?.let { controlsByIdentity[it] = secondaryJiten[i] }
+        }
+        publishedJitenControls = controlsByIdentity
         val loadMore = res.pending.takeIf { it.isNotEmpty() }?.let { LensLoadMore(it.size, loadMoreLoading) }
         if (secondaries.isNotEmpty() || loadMore != null) {
             magnifier.setSplitDefinitions(
-                section(res.word),
-                secondaries.map(::section),
+                section(res.word, primaryJiten),
+                secondaries.mapIndexed { i, p -> section(p, secondaryJiten[i]) },
                 secondariesOnTop = res.phrase != null,
                 loadMore = loadMore,
                 scroll = scroll,
             )
         } else {
-            magnifier.setDefinitions(section(res.word))
+            magnifier.setDefinitions(section(res.word, primaryJiten))
         }
     }
 
@@ -1989,6 +2002,7 @@ class DragLookupController(
         secondaryLoadJob = null
         currentResolution = null
         secondaryLoading = false
+        publishedJitenControls = emptyMap()
     }
 
     // ── Compact lens Jiten controls ─────────────────────────────────────
@@ -2025,9 +2039,7 @@ class DragLookupController(
                 jitenRepo.deckChanges.collect { revision ->
                     val previous = jitenObservedDeck
                     jitenObservedDeck = revision
-                    if (previous != null && previous != revision && currentResolution != null) {
-                        publishCurrent(LensScroll.Keep)
-                    }
+                    if (previous != null && previous != revision) republishIfJitenChanged()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2043,7 +2055,35 @@ class DragLookupController(
         jitenIdentityVersions.clear()
         jitenLoadJobs.values.toList().forEach { it.cancel() }
         jitenLoadJobs.clear()
-        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+        republishIfJitenChanged()
+    }
+
+    /** Whether a rendered Jiten action's account/deck binding still names the
+     *  live repository state. */
+    private fun isJitenBindingCurrent(binding: JitenActionBinding): Boolean {
+        val prefs = jitenPrefState() ?: return false
+        if (!prefs.configured) return false
+        if (binding.accountGeneration != jitenRepo.currentAccountGeneration()) return false
+        val deck = binding.deckRevision
+        if (deck != null) {
+            if (!prefs.deckSelected) return false
+            if (deck != jitenRepo.currentDeckRevision()) return false
+        }
+        return true
+    }
+
+    /** Republish the lens only when its rendered Jiten controls changed, so a
+     *  no-op status or deck refresh leaves scroll and speech alone. */
+    private fun republishIfJitenChanged() {
+        val res = currentResolution ?: return
+        val sections = listOf(res.word) + res.secondaries()
+        val changed = sections.any { p ->
+            val identity = p.jitenIdentity() ?: return@any false
+            val controls = jitenControlsFor(p)
+            val old = publishedJitenControls[identity]
+            !publishedJitenControls.containsKey(identity) || old != controls
+        }
+        if (changed) publishCurrent(LensScroll.Keep)
     }
 
     private fun bumpJitenIdentity(identity: JitenWordIdentity) {
@@ -2056,6 +2096,14 @@ class DragLookupController(
     private fun jitenInJiten(status: JitenResolvedStatus): Boolean {
         val snapshot = status.snapshot
         return snapshot.tracked || snapshot.states?.any { it != 0 } == true
+    }
+
+    /** True only when an authoritative status read proves the word is not
+     *  in Jiten; a non-authoritative fallback or absent states is unknown and
+     *  must keep Add hidden. */
+    private fun jitenAuthoritativelyAbsent(status: JitenResolvedStatus): Boolean {
+        val snapshot = status.snapshot
+        return snapshot.authoritative && snapshot.states != null && !jitenInJiten(status)
     }
 
     private fun PopupData.jitenIdentity(): JitenWordIdentity? {
@@ -2081,9 +2129,14 @@ class DragLookupController(
         val status = jitenStatuses[identity]
         val addable = jitenStatuses.containsKey(identity) &&
             status != null &&
-            !jitenInJiten(status) &&
+            jitenAuthoritativelyAbsent(status) &&
             prefs.deckSelected
-        return JitenControls(addable = addable, reviewable = true)
+        return JitenControls(
+            addable = addable,
+            reviewable = true,
+            accountGeneration = jitenRepo.currentAccountGeneration(),
+            deckRevision = if (addable) jitenRepo.currentDeckRevision() else null,
+        )
     }
 
     private fun scheduleJitenStatusLoad(identity: JitenWordIdentity) {
@@ -2102,7 +2155,7 @@ class DragLookupController(
                 if (jitenEpoch != epoch || !isJitenAccountCurrent(s)) return@launch
                 if (jitenVersionOf(identity) != version) return@launch
                 jitenStatuses[identity] = result.getOrNull()
-                if (currentResolution != null) publishCurrent(LensScroll.Keep)
+                republishIfJitenChanged()
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
@@ -2111,7 +2164,7 @@ class DragLookupController(
                 if (s != null && jitenEpoch == epoch && jitenVersionOf(identity) == version) {
                     if (isJitenAccountCurrent(s)) {
                         jitenStatuses[identity] = null
-                        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+                        republishIfJitenChanged()
                     }
                 }
             } finally {
@@ -2177,7 +2230,7 @@ class DragLookupController(
                 jitenStatusKinds(snapshot.states, snapshot.tracked),
             )
         }
-        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+        republishIfJitenChanged()
     }
 
     private fun popupForSecondary(secondary: Int?): PopupData? =
@@ -2194,29 +2247,57 @@ class DragLookupController(
     private fun requestJitenAdd(secondary: Int?) {
         val popup = popupForSecondary(secondary) ?: return
         val identity = popup.jitenIdentity() ?: return
+        // Captured at tap time: a later lookup must not change the sentence
+        // this save carries, and the account/deck generation binds the write.
+        val sentence = currentSentence?.text
+        val accountGeneration = jitenRepo.currentAccountGeneration()
+        val deckRevision = jitenRepo.currentDeckRevision()
         if (!jitenBusy.add(identity)) return
         val epoch = jitenEpoch
         scope.launch {
             try {
+                val prefs = jitenPrefState()
+                if (prefs == null || !prefs.configured || !prefs.deckSelected) {
+                    showJitenToast(R.string.jiten_save_failed)
+                    return@launch
+                }
                 val session = jitenSession()
-                if (session == null) {
+                if (session == null ||
+                    session.generation != accountGeneration ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    jitenRepo.currentDeckRevision() != deckRevision
+                ) {
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
                 }
                 val status = ensureJitenStatus(session, identity, epoch)
-                if (status == null || jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                val currentPrefs = jitenPrefState()
+                if (status == null ||
+                    !jitenAuthoritativelyAbsent(status) ||
+                    currentPrefs == null ||
+                    !currentPrefs.configured ||
+                    !currentPrefs.deckSelected ||
+                    jitenEpoch != epoch ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    jitenRepo.currentDeckRevision() != deckRevision ||
+                    !isJitenAccountCurrent(session)
+                ) {
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
                 }
                 val outcome = try {
-                    saveWordToJiten(jitenRepo, session, identity, currentSentence?.text)
+                    saveWordToJiten(jitenRepo, session, identity, sentence)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
                     Log.w(TAG, "Jiten save failed: ${t.javaClass.simpleName}")
                     JitenSaveOutcome.Failed
                 }
-                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                if (jitenEpoch != epoch ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    jitenRepo.currentDeckRevision() != deckRevision ||
+                    !isJitenAccountCurrent(session)
+                ) {
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
                 }
@@ -2233,7 +2314,10 @@ class DragLookupController(
                         Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
                         null
                     }
-                    if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    if (jitenEpoch != epoch ||
+                        jitenRepo.currentAccountGeneration() != accountGeneration ||
+                        !isJitenAccountCurrent(session)
+                    ) {
                         showJitenToast(R.string.jiten_save_failed)
                         return@launch
                     }
@@ -2246,7 +2330,7 @@ class DragLookupController(
                             jitenStatusKinds(snapshot.states, snapshot.tracked),
                         )
                     }
-                    if (currentResolution != null) publishCurrent(LensScroll.Keep)
+                    republishIfJitenChanged()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -2262,18 +2346,26 @@ class DragLookupController(
     private fun requestJitenReview(secondary: Int?, rating: JitenReviewRating) {
         val popup = popupForSecondary(secondary) ?: return
         val identity = popup.jitenIdentity() ?: return
+        val accountGeneration = jitenRepo.currentAccountGeneration()
         if (!jitenBusy.add(identity)) return
         val epoch = jitenEpoch
         scope.launch {
             try {
                 val session = jitenSession()
-                if (session == null) {
+                if (session == null ||
+                    session.generation != accountGeneration ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration
+                ) {
                     showJitenToast(R.string.jiten_review_failed)
                     return@launch
                 }
                 val status = ensureJitenStatus(session, identity, epoch)
                 val key = status?.key
-                if (key == null || jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                if (key == null ||
+                    jitenEpoch != epoch ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    !isJitenAccountCurrent(session)
+                ) {
                     showJitenToast(R.string.jiten_review_failed)
                     return@launch
                 }
@@ -2287,7 +2379,10 @@ class DragLookupController(
                     Log.w(TAG, "Jiten review failed: ${t.javaClass.simpleName}")
                     null
                 }
-                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                if (jitenEpoch != epoch ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    !isJitenAccountCurrent(session)
+                ) {
                     showJitenToast(R.string.jiten_review_failed)
                     return@launch
                 }
@@ -2309,13 +2404,19 @@ class DragLookupController(
                         Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
                         null
                     }
-                    if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    if (jitenEpoch != epoch ||
+                        jitenRepo.currentAccountGeneration() != accountGeneration ||
+                        !isJitenAccountCurrent(session)
+                    ) {
                         showJitenToast(R.string.jiten_review_failed)
                         return@launch
                     }
                     refresh?.getOrNull()
                 }
-                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                if (jitenEpoch != epoch ||
+                    jitenRepo.currentAccountGeneration() != accountGeneration ||
+                    !isJitenAccountCurrent(session)
+                ) {
                     showJitenToast(R.string.jiten_review_failed)
                     return@launch
                 }

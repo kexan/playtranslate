@@ -475,28 +475,34 @@ internal object DefRowHtml {
      * The compact lens row's Jiten action bar under its definitions: the
      * Save-to-Jiten icon when [JitenControls.addable], and the two-point
      * review buttons (Don't know / Know) whenever [JitenControls.reviewable].
-     * Each is a page target through its `data-act`.
+     * Each is a page target through its `data-act`, bound to the account/deck
+     * generation it was rendered under.
      */
     private fun appendJitenActions(ctx: Context, sb: StringBuilder, jiten: JitenControls) {
-        if (!jiten.addable && !jiten.reviewable) return
+        val addAction = jiten.jitenAddAction()
+        val againAction = jiten.jitenAgainAction()
+        val goodAction = jiten.jitenGoodAction()
+        if (addAction == null && againAction == null && goodAction == null) return
         sb.append("<div class=\"jacts\">")
-        if (jiten.addable) {
+        addAction?.let { act ->
             sb.append("<button type=\"button\" class=\"jbtn jadd\" data-act=\"")
-                .append(DefAction.JITEN_ADD)
+                .append(act)
                 .append("\" aria-label=\"")
                 .append(htmlEscape(ctx.getString(R.string.cd_add_to_jiten)))
                 .append("\">")
                 .append(icon(ctx, R.drawable.ic_card_stack_add))
                 .append("</button>")
         }
-        if (jiten.reviewable) {
+        againAction?.let { act ->
             sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
-                .append(DefAction.JITEN_AGAIN)
+                .append(act)
                 .append("\">")
                 .append(htmlEscape(ctx.getString(R.string.jiten_review_again)))
                 .append("</button>")
+        }
+        goodAction?.let { act ->
             sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
-                .append(DefAction.JITEN_GOOD)
+                .append(act)
                 .append("\">")
                 .append(htmlEscape(ctx.getString(R.string.jiten_review_good)))
                 .append("</button>")

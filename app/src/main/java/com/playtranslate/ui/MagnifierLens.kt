@@ -382,6 +382,10 @@ class MagnifierLens(
     /** Fires when a row's Jiten review button is tapped with its FSRS
      *  grade, for the same row as [onJitenAdd]. */
     var onJitenReview: ((secondary: Int?, rating: JitenReviewRating) -> Unit)? = null
+    /** Whether a rendered Jiten action's account/deck binding is still live;
+     *  false drops a queued action from a stale render before dispatch. Null
+     *  (the default for component hosts) accepts every bound action. */
+    var onJitenBindingValid: ((binding: JitenActionBinding) -> Boolean)? = null
     /** Speaks a row's word and returns when it is done (the row draws its
      *  spinner meanwhile): null for the tapped unit's row, else the
      *  secondary's index. */
@@ -1090,6 +1094,7 @@ class MagnifierLens(
             onAnkiLongPress = { i -> onAnkiLongPress?.invoke(i) },
             onJitenAdd = { i -> onJitenAdd?.invoke(i) },
             onJitenReview = { i, rating -> onJitenReview?.invoke(i, rating) },
+            onJitenBindingValid = { binding -> onJitenBindingValid?.invoke(binding) ?: true },
             onSpeak = { i -> onSpeak?.invoke(i) },
             onExplainNeedsModel = {
                 // Read first: the dismissal is the owner's cue to let go of
@@ -1368,6 +1373,7 @@ class MagnifierLens(
         /** A row's Jiten actions for the tapped unit (null) or secondary. */
         private val onJitenAdd: (Int?) -> Unit,
         private val onJitenReview: (Int?, JitenReviewRating) -> Unit,
+        private val onJitenBindingValid: (JitenActionBinding) -> Boolean,
         /** Speaks a row's word, returning when it is done. */
         private val onSpeak: suspend (Int?) -> Unit,
         /** An explain button tapped with nothing that could answer
@@ -1715,6 +1721,8 @@ class MagnifierLens(
                 override fun onJitenAdd(row: LensItem) = this@LensView.onJitenAdd(row.secondary)
                 override fun onJitenReview(row: LensItem, rating: JitenReviewRating) =
                     this@LensView.onJitenReview(row.secondary, rating)
+                override fun jitenBindingCurrent(binding: JitenActionBinding): Boolean =
+                    this@LensView.onJitenBindingValid(binding)
                 override suspend fun speak(row: LensItem) = onSpeak(row.secondary)
                 override fun onFooter() = fireLoadMoreTap()
 

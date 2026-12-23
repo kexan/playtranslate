@@ -949,6 +949,37 @@ class DefRowHtmlTest {
         assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_again)))
     }
 
+    @Test fun `bound Jiten controls encode the account generation and deck revision`() {
+        val controls = JitenControls(
+            addable = true,
+            reviewable = true,
+            accountGeneration = 7,
+            deckRevision = 9,
+        )
+        val h = html(jiten = controls)
+        assertTrue(h, h.contains("data-act=\"${DefAction.jitenAdd(7, 9)}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.jitenAgain(7)}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.jitenGood(7)}\""))
+        assertEquals(
+            DefAction.JitenAction(DefAction.JitenKind.ADD, JitenActionBinding(7, 9)),
+            DefAction.jitenAction(DefAction.jitenAdd(7, 9)),
+        )
+        assertEquals(
+            DefAction.JitenAction(DefAction.JitenKind.AGAIN, JitenActionBinding(7)),
+            DefAction.jitenAction(DefAction.jitenAgain(7)),
+        )
+        assertEquals(
+            DefAction.JitenAction(DefAction.JitenKind.GOOD, JitenActionBinding(7)),
+            DefAction.jitenAction(DefAction.jitenGood(7)),
+        )
+        for (bad in listOf(
+            "jiten:add:7", "jiten:add:7:", "jiten:add:-1:9", "jiten:add:7:x",
+            "jiten:again:", "jiten:again:x", "jiten:good:7:9", "jiten:unknown:7",
+        )) {
+            assertFalse(bad, DefAction.jitenAction(bad) != null)
+        }
+    }
+
     @Test fun `the document stylesheet styles the compact Jiten action bar`() {
         val shell = DefinitionsDocument.documentShellHtml()
         assertTrue(shell, shell.contains(".jacts"))

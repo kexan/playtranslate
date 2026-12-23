@@ -87,6 +87,13 @@ class JitenRepository(
     suspend fun isDeckCurrent(session: JitenSession): Boolean =
         stateLock.withLock { isDeckCurrentLocked(session) }
 
+    /** Current account generation without suspending: rendered Jiten actions
+     *  are bound to it and validated against it before dispatch. */
+    fun currentAccountGeneration(): Long = generation.get()
+
+    /** Current deck revision without suspending, for Add-to-Jiten bindings. */
+    fun currentDeckRevision(): Long = deckRevision.get()
+
     suspend fun connect(apiKey: String): Result<Unit> {
         val candidate = apiKey.trim()
         if (candidate.isEmpty()) {

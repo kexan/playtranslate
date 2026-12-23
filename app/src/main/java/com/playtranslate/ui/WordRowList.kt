@@ -137,6 +137,11 @@ internal class WordRowList<T>(
          *  or [DefAction.JITEN_GOOD]). */
         fun onJitenReview(row: T, rating: JitenReviewRating) {}
 
+        /** Whether a rendered Jiten action's account/deck [binding] is still
+         *  live; false rejects a queued action from an older render before
+         *  dispatch. */
+        fun jitenBindingCurrent(binding: JitenActionBinding): Boolean = true
+
         /** Any tap in the list (live-mode hosts pause on it). */
         fun onInteraction() {}
     }
@@ -322,7 +327,29 @@ internal class WordRowList<T>(
             host.onFooter()
             return
         }
-        val state = rows.getOrNull(ids.indexOf(row.id)) ?: return
+        val index = ids.indexOf(row.id)
+        val state = rows.getOrNull(index) ?: return
+        val jiten = DefAction.jitenAction(action)
+        if (jiten != null) {
+            // A queued tap from an older render must match the controls the
+            // row renders now, and the host's live account/deck binding.
+            val controls = entries.getOrNull(index)?.jiten ?: return
+            val expected = when (jiten.kind) {
+                DefAction.JitenKind.ADD -> controls.jitenAddAction()
+                DefAction.JitenKind.AGAIN -> controls.jitenAgainAction()
+                DefAction.JitenKind.GOOD -> controls.jitenGoodAction()
+            } ?: return
+            if (action != expected) return
+            val binding = jiten.binding
+            if (binding != null && !host.jitenBindingCurrent(binding)) return
+            host.onInteraction()
+            when (jiten.kind) {
+                DefAction.JitenKind.ADD -> host.onJitenAdd(state)
+                DefAction.JitenKind.AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN)
+                DefAction.JitenKind.GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD)
+            }
+            return
+        }
         host.onInteraction()
         when (action) {
             DefAction.OPEN -> host.onOpen(state)
@@ -335,9 +362,6 @@ internal class WordRowList<T>(
                 publish()
             }
             DefAction.EXPLAIN_RETRY -> explanations.retry(row.id)
-            DefAction.JITEN_ADD -> host.onJitenAdd(state)
-            DefAction.JITEN_AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN)
-            DefAction.JITEN_GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD)
             else -> {
                 val reference = DefAction.referenceOf(action)
                 if (reference != null) {

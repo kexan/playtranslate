@@ -109,6 +109,33 @@ class MagnifierLensJitenControlsTest {
         assertEquals(listOf<Int?>(0), adds)
     }
 
+    @Test
+    fun `bound Jiten actions are rejected until their live binding matches`() {
+        var valid = false
+        lens.onJitenBindingValid = { valid }
+        val controls = JitenControls(
+            addable = true,
+            reviewable = true,
+            accountGeneration = 7,
+            deckRevision = 9,
+        )
+        lens.setDefinitions(section("食べる", "たべる", controls))
+        val row = lens.shownRowsForTest().filterIsInstance<DefRow.Word>().single()
+        val add = requireNotNull(controls.jitenAddAction())
+        val again = requireNotNull(controls.jitenAgainAction())
+
+        lens.tapRowForTest(row.id, add)
+        lens.tapRowForTest(row.id, again)
+        lens.tapRowForTest(row.id, DefAction.JITEN_ADD)
+        assertTrue("stale or unbound actions dispatch nothing", adds.isEmpty() && reviews.isEmpty())
+
+        valid = true
+        lens.tapRowForTest(row.id, add)
+        lens.tapRowForTest(row.id, again)
+        assertEquals(listOf<Int?>(null), adds)
+        assertEquals(listOf(null to JitenReviewRating.AGAIN), reviews)
+    }
+
     private companion object {
         const val ROW_CSS_PX = 300
     }
