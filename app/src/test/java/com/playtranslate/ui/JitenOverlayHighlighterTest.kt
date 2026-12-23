@@ -773,22 +773,25 @@ class JitenOverlayHighlighterTest {
         assertTrue(transport.calls.isEmpty())
     }
 
-    @Test fun `span resolver or state failure clears highlights when eligible`() = runBlocking {
+    @Test fun `span resolver or state failure returns a current empty result with ranges`() = runBlocking {
         configureKey()
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
         }
         val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+        val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
 
         transport.respond(500, """{"error":"down"}""")
         val failedResolve = highlighter.highlightsForSpans(
             SourceLangId.JA, spans,
         )
         assertTrue(failedResolve.colors.isEmpty())
-        assertFalse(failedResolve.isCurrent())
+        assertEquals(mapOf(identity to listOf(0..1)), failedResolve.rangesByIdentity)
+        assertTrue("a current eligible failure still merges newer overrides", failedResolve.isCurrent())
 
         // Resolve works, state read fails after a warm cache: the
-        // non-authoritative cached snapshot must not be painted.
+        // non-authoritative cached snapshot is not painted, but the result
+        // remains current with the classification ranges.
         transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
         transport.respond(200, lookupBatchBody(listOf(0)))
         val warm = highlighter.highlightsForSpans(
@@ -803,8 +806,27 @@ class JitenOverlayHighlighterTest {
             SourceLangId.JA, spans,
         )
         assertTrue(failed.colors.isEmpty())
+        assertEquals(mapOf(identity to listOf(0..1)), failed.rangesByIdentity)
+        assertTrue("a current non-authoritative result still merges overrides", failed.isCurrent())
         assertEquals(1, transport.calls.size - callsBefore)
-        assertFalse(failed.isCurrent())
+    }
+
+    @Test fun `span resolve with an empty result is current with no colors`() = runBlocking {
+        configureKey()
+        val highlighter = highlighter { _, _ ->
+            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
+        }
+        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+        transport.respond(200, """{"resolved":[]}""")
+
+        val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+
+        assertTrue(result.colors.isEmpty())
+        assertEquals(
+            mapOf(JitenWordIdentity(3, "食べる", "たべる", "食べる") to listOf(0..1)),
+            result.rangesByIdentity,
+        )
+        assertTrue(result.isCurrent())
     }
 
     @Test fun `span highlight result stops being current on toggle off or account rotation`() = runBlocking {

@@ -303,10 +303,12 @@ internal class JitenOverlayHighlighter(
      * [SourceWordLookup.resolveAt] gives the lens row), batches the repository
      * reads, and returns colors keyed by the span's char range in the
      * displayed text. Only styled states get a color; neutral/unstyled spans
-     * paint nothing. An authoritative classification still returns
-     * [JitenSpanHighlightResult.rangesByIdentity] with an empty color map so
-     * per-word updates know their ranges. Every guard and failure matches
-     * [highlights]; cancellation propagates.
+     * paint nothing. An eligible, session-current classification returns
+     * [JitenSpanHighlightResult.rangesByIdentity] (and isCurrent true) even
+     * when colors are empty, including non-authoritative snapshots or a
+     * failed/empty resolve, so the caller keeps newer per-word overrides
+     * merged over it. Stale sessions and ineligible surfaces stay empty.
+     * Every guard and failure matches [highlights]; cancellation propagates.
      */
     suspend fun highlightsForSpans(
         sourceLangId: SourceLangId,
@@ -406,20 +408,18 @@ internal class JitenOverlayHighlighter(
         val session = repo.session() ?: return JitenSpanHighlightResult.EMPTY
         if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
         val resolved = repo.resolveStatuses(session, rangesByIdentity.keys.toList()).getOrNull()
-            ?: return JitenSpanHighlightResult.EMPTY
         if (!isEligible(sourceLangId) || !repo.isAccountCurrent(session)) {
             return JitenSpanHighlightResult.EMPTY
         }
 
-        var authoritative = false
-        for ((identity, ranges) in rangesByIdentity) {
-            val snapshot = resolved[identity]?.snapshot ?: continue
-            if (!snapshot.authoritative) continue
-            authoritative = true
-            val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
-            for (range in ranges) colors[range] = color
+        if (resolved != null) {
+            for ((identity, ranges) in rangesByIdentity) {
+                val snapshot = resolved[identity]?.snapshot ?: continue
+                if (!snapshot.authoritative) continue
+                val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
+                for (range in ranges) colors[range] = color
+            }
         }
-        if (!authoritative) return JitenSpanHighlightResult.EMPTY
         return JitenSpanHighlightResult(colors, rangesByIdentity) {
             isEligible(sourceLangId) && repo.isAccountCurrent(session)
         }
