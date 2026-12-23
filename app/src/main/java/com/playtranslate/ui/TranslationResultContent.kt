@@ -24,6 +24,8 @@ import com.playtranslate.ask.AskState
 import com.playtranslate.ask.Explanation
 import com.playtranslate.deferredCompletionNeeded
 import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSession
+import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.TranslationResult
 import com.playtranslate.overlay.OverlayHost
@@ -332,7 +334,12 @@ class TranslationResultContent(
             deckBadges = true,
             onAskNeedsLlm = { host.onAskNeedsLlm() },
             wireActions = { lens, resolved -> host.wireLensActions(lens, resolved) },
+            prefs = prefs,
+            jitenRepository = jitenRepository,
         )
+        sourceLens.onJitenStateChanged = { surface, kinds, session ->
+            onSourceJitenStateChanged(surface, kinds, session)
+        }
         lookupsRenderer = WordLookupsRenderer(
             wordRows, sourceLens,
             displayedSourceText = { binder.displayedSourceText() },
@@ -661,6 +668,42 @@ class TranslationResultContent(
         if (!host.isAlive) return
         currentSourceSpans = spans
         requestJitenSourceHighlights()
+    }
+
+    /** A review/add on the source lens refreshed the word's Jiten status:
+     *  repaint every current span of [surface] immediately, keeping the same
+     *  palette and eligibility/account checks as the batch highlighter. */
+    private fun onSourceJitenStateChanged(
+        surface: String,
+        kinds: List<JitenStatusKind>,
+        session: JitenSession,
+    ) {
+        if (!host.isAlive) return
+        val sourceText = binder.displayedSourceText()
+        val ranges = currentSourceSpans.filter { it.token.surface == surface }.map { it.range }
+        if (ranges.isEmpty()) return
+        host.scope.launch {
+            val check = try {
+                jitenHighlighter.updateCheck(prefs.sourceLangId, session)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                JitenUpdateCheck.UNKNOWN
+            }
+            if (!host.isAlive || binder.displayedSourceText() != sourceText) return@launch
+            if (currentSourceSpans.filter { it.token.surface == surface }.map { it.range } != ranges) {
+                return@launch
+            }
+            when (check) {
+                JitenUpdateCheck.ALLOWED -> {
+                    val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
+                    binder.updateJitenHighlights(ranges, color)
+                }
+                JitenUpdateCheck.INELIGIBLE -> binder.setJitenHighlights(emptyMap())
+                JitenUpdateCheck.STALE_SESSION,
+                JitenUpdateCheck.UNKNOWN -> Unit
+            }
+        }
     }
 
     /** The displayed source text changed: cancel any status load belonging

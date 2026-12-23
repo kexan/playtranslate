@@ -6,6 +6,12 @@ import android.graphics.Rect
 import android.view.WindowManager
 import com.playtranslate.Prefs
 import com.playtranslate.ask.WordInSentence
+import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSession
+import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.model.HeadwordDisplay
 import com.playtranslate.overlay.OverlayHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -70,6 +76,12 @@ class SourceTextLens(
      *  same lens with the filled resolution after a [loadMore], so the
      *  indexes cover the sections it added. */
     private val wireActions: (lens: MagnifierLens, resolved: SourceWordLookup.ResolvedAt) -> Unit,
+    /** Preferences Jiten eligibility reads; a test seam for production's
+     *  default. */
+    private val prefs: Prefs = Prefs(ctx),
+    /** Repository the lens's Jiten controls use; null uses the app's shared
+     *  repository. A test seam. */
+    jitenRepository: JitenRepository? = null,
 ) {
     /**
      * The text a lens stands over, as its surface draws it. A span is a
@@ -112,6 +124,34 @@ class SourceTextLens(
 
     private var lens: MagnifierLens? = null
     private var speech: LensSpeech? = null
+    private val jiten = JitenLensController(
+        context = ctx,
+        scope = scope,
+        jitenRepositoryOverride = jitenRepository,
+        prefsOverride = prefs,
+    )
+
+    /** Fired after a review or add refreshes a word's status, with the
+     *  word's surface, the states that decide its color, and the account
+     *  session that produced the accepted operation. */
+    var onJitenStateChanged:
+        ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
+        get() = jiten.onJitenStateChanged
+        set(value) {
+            jiten.onJitenStateChanged = value
+        }
+
+    init {
+        jiten.currentIdentities = currentIdentities@{
+            if (lens == null) return@currentIdentities emptyList()
+            val at = currentAt ?: return@currentIdentities emptyList()
+            (listOf(at.word) + at.secondaries()).mapNotNull { it.jitenIdentity() }
+        }
+        jiten.onJitenControlsChanged = {
+            val showing = lens
+            if (showing != null && this.lens === showing) bindBody(showing, LensScroll.Keep)
+        }
+    }
 
     /** Counts the taps that found a word: a lookup presents only while its
      *  tap is the latest ([onTapAtOffset]). */
@@ -172,6 +212,7 @@ class SourceTextLens(
         currentAt = resolvedAt
         loadingMore = false
         presentedText = tappedText
+        jiten.retryFailedStatuses()
         val lens = MagnifierLens(
             ctx, wm, displayId,
             overlayHost = overlayHost,
@@ -190,6 +231,7 @@ class SourceTextLens(
                 currentAt = null
                 loadingMore = false
                 presentedText = null
+                jiten.clearPublishedControls()
             }
             onDismissed?.invoke()
         }
@@ -204,12 +246,45 @@ class SourceTextLens(
             unit?.let { SpeakRequest(it.word, Prefs(ctx).sourceLangId, reading = it.reading) }
         }
         wireActions(lens, resolvedAt)
+        wireJiten(lens)
         text.setHighlight(span)
         val size = screenSize()
         lens.show(rect.centerX(), rect.top, size.x, size.y, anchorHeight = rect.height())
         bindBody(lens, LensScroll.Top)
         lens.makeInteractive()
         if (fromController) lens.focusForController()
+    }
+
+    /** Wire the lens's Jiten row actions to the shared controller. The
+     *  identity and sentence are captured synchronously at tap time: a later
+     *  load-more or text change must not alter what the action sends. */
+    private fun wireJiten(lens: MagnifierLens) {
+        lens.onJitenAddWithBinding = { secondary, binding ->
+            val identity = jitenIdentityFor(secondary)
+            val sentence = presentedText
+            jiten.requestAdd(identity, binding, sentence)
+        }
+        lens.onJitenReviewWithBinding = { secondary, rating, binding ->
+            jiten.requestReview(jitenIdentityFor(secondary), rating, binding)
+        }
+        lens.onJitenBindingValid = { binding -> jiten.isBindingCurrent(binding) }
+    }
+
+    private fun jitenIdentityFor(secondary: Int?): JitenWordIdentity? {
+        val at = currentAt ?: return null
+        val unit = if (secondary == null) at.word else at.secondaries().getOrNull(secondary)
+        return unit?.jitenIdentity()
+    }
+
+    private fun SourceWordLookup.Resolved.jitenIdentity(): JitenWordIdentity? {
+        val e = entry ?: return null
+        return jitenWordIdentity(
+            e,
+            HeadwordDisplay(written = word, reading = reading),
+            lookupForm = lookupForm,
+            readingHint = lookupReading ?: reading,
+            surface = surface,
+        )
     }
 
     /** Binds [lens]'s body from the fields, the one place that does: the
@@ -236,17 +311,30 @@ class SourceTextLens(
         // Every section, the tapped unit's and a related one's, is built
         // here and nowhere else. Every one offers Anki, a unit with no entry
         // too: its card goes with no definition.
-        fun section(unit: SourceWordLookup.Resolved, opens: Boolean) = LensSection(
+        val primaryIdentity = resolved.jitenIdentity()
+        val secondaries = at.secondaries()
+        val secondaryIdentities = secondaries.map { it.jitenIdentity() }
+        val primaryJiten = jiten.controlsFor(primaryIdentity)
+        val secondaryJiten = secondaryIdentities.map { jiten.controlsFor(it) }
+        val published = HashMap<JitenWordIdentity, JitenControls?>()
+        primaryIdentity?.let { published[it] = primaryJiten }
+        secondaries.forEachIndexed { i, _ ->
+            secondaryIdentities[i]?.let { published[it] = secondaryJiten[i] }
+        }
+        jiten.rememberPublishedControls(published)
+        fun section(unit: SourceWordLookup.Resolved, opens: Boolean, jitenControls: JitenControls?) = LensSection(
             unit.data, unit.label, opens = opens, anki = true,
             explain = sentence?.let { WordInSentence(it, unit.word, unit.reading, listOfNotNull(unit.surface)) },
+            jiten = jitenControls,
         )
-        val primary = section(resolved, opens = canOpen)
-        val secondaries = at.secondaries()
+        val primary = section(resolved, opens = canOpen, jitenControls = primaryJiten)
         val loadMore = SourceWordLookup.loadMoreFor(at, loadingMore)
         if (secondaries.isNotEmpty() || loadMore != null) {
             lens.setSplitDefinitions(
                 primary,
-                secondaries.map { section(it, opens = true) },
+                secondaries.mapIndexed { i, unit ->
+                    section(unit, opens = true, jitenControls = secondaryJiten[i])
+                },
                 secondariesOnTop = at.phrase != null,
                 loadMore,
                 scroll,

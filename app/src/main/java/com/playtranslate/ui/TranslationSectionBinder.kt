@@ -486,6 +486,17 @@ class TranslationSectionBinder(
         applyDecorations()
     }
 
+    /** Repaint the Jiten status color for [ranges] in place, preserving every
+     *  other range's color (the immediate update after a Jiten review/add). */
+    fun updateJitenHighlights(ranges: Collection<IntRange>, color: Int?) {
+        if (ranges.isEmpty()) return
+        val updated = jitenColors.toMutableMap()
+        for (range in ranges) {
+            if (color == null) updated.remove(range) else updated[range] = color
+        }
+        setJitenHighlights(updated)
+    }
+
     /** Rebuild the source text's spannable in place, re-attaching the active
      *  accent highlight and Jiten status colors over whatever spans (furigana)
      *  the text currently carries. */
