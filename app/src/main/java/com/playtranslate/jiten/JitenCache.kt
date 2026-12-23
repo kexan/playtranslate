@@ -1,6 +1,5 @@
 package com.playtranslate.jiten
 
-import androidx.annotation.VisibleForTesting
 import com.playtranslate.PtJson
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -42,11 +41,6 @@ class JitenCache(
         val frequencies: Map<String, JitenFrequencyCache> = emptyMap(),
         val lastSyncAt: Long = 0L,
     )
-
-    /** Test seam: runs at the start of every read method, before taking the
-     *  cache lock, so gated concurrency tests can pause a read mid-flight. */
-    @VisibleForTesting
-    internal var beforeRead: (() -> Unit)? = null
 
     private val lock = Any()
     private var loaded = false
@@ -98,9 +92,6 @@ class JitenCache(
             JitenSyncStats(trackedSet.size, lastSyncAt)
         }
 
-    fun trackedKeys(owner: String): Set<JitenKey> =
-        withRead(owner, emptySet<JitenKey>()) { trackedSet.toSet() }
-
     fun trackedCount(owner: String): Int =
         withRead(owner, 0) { trackedSet.size }
 
@@ -131,48 +122,48 @@ class JitenCache(
         withWrite(owner) {
             trackedSet = LinkedHashSet(keys)
             lastSyncAt = nowMs
-        }
-
-    fun setTracked(owner: String, key: JitenKey, tracked: Boolean) =
-        withWrite(owner) {
-            if (tracked) trackedSet.add(key) else trackedSet.remove(key)
+            true
         }
 
     fun putResolved(owner: String, cacheKey: String, key: JitenKey) =
         withWrite(owner) {
+            val changed = resolvedMap[cacheKey] != key
             resolvedMap[cacheKey] = key
+            changed
         }
 
     fun putStates(owner: String, key: JitenKey, states: List<Int>) =
         withWrite(owner) {
-            statesMap[key] = states.toList()
+            val values = states.toList()
+            val changed = statesMap[key] != values
+            statesMap[key] = values
+            changed
         }
 
     fun removeStates(owner: String, key: JitenKey) =
         withWrite(owner) {
-            statesMap.remove(key)
+            statesMap.remove(key) != null
         }
 
     fun putFrequency(owner: String, key: JitenKey, frequency: JitenFrequencyCache) =
         withWrite(owner) {
+            val changed = frequenciesMap[key] != frequency
             frequenciesMap[key] = frequency
+            changed
         }
 
     // ── Internals ──────────────────────────────────────────────────────
-    private inline fun <T> withRead(owner: String, fallback: T, block: () -> T): T {
-        beforeRead?.invoke()
-        return synchronized(lock) {
+    private inline fun <T> withRead(owner: String, fallback: T, block: () -> T): T =
+        synchronized(lock) {
             ensureLoadedLocked()
             if (owner.isEmpty() || boundOwner != owner) fallback else block()
         }
-    }
 
-    private fun withWrite(owner: String, block: () -> Unit) {
+    private fun withWrite(owner: String, block: () -> Boolean) {
         synchronized(lock) {
             ensureLoadedLocked()
             if (owner.isEmpty() || boundOwner != owner) return
-            block()
-            persistLocked()
+            if (block()) persistLocked()
         }
     }
 

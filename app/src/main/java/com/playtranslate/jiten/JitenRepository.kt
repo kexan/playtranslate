@@ -136,16 +136,6 @@ class JitenRepository(
         }
     }
 
-    suspend fun trackedCount(): Int = stateLock.withLock {
-        val session = currentSessionLocked() ?: return@withLock 0
-        withContext(Dispatchers.IO) { cache.trackedCount(session.owner) }
-    }
-
-    suspend fun lastSyncAt(): Long = stateLock.withLock {
-        val session = currentSessionLocked() ?: return@withLock 0L
-        withContext(Dispatchers.IO) { cache.lastSyncAt(session.owner) }
-    }
-
     /** Tracked count and last-sync time read together for [session]; null once
      *  that session is no longer the current account. */
     suspend fun syncStats(session: JitenSession): JitenSyncStats? = stateLock.withLock {

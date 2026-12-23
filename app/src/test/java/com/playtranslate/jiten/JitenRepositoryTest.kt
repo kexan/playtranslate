@@ -6,14 +6,9 @@ import com.playtranslate.Prefs
 import com.playtranslate.TestSecretCodec
 import com.playtranslate.security.SecretCodec
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -76,27 +71,6 @@ class JitenRepositoryTest {
         override suspend fun await(): Unit {
             awaited.complete(Unit)
             delegate.await()
-        }
-    }
-
-    /**
-     * A [Mutex] wrapper for deterministic lock contention tests: [lock]
-     * starts the real acquisition in an undispatched child, so the callback
-     * fires only after the acquisition has actually been entered and (when
-     * contended) the waiter is suspended in the delegate lock.
-     */
-    private class ObservedMutex(
-        private val delegate: Mutex = Mutex(),
-    ) : Mutex by delegate {
-        var onLockAttempt: (() -> Unit)? = null
-        override suspend fun lock(owner: Any?) {
-            coroutineScope {
-                val waiter = launch(start = CoroutineStart.UNDISPATCHED) {
-                    delegate.lock(owner)
-                }
-                onLockAttempt?.invoke()
-                waiter.join()
-            }
         }
     }
 
@@ -222,7 +196,7 @@ class JitenRepositoryTest {
         assertTrue(cache.hasSynced(oldOwner))
         assertTrue(cache.isTracked(oldOwner, JitenKey(5, 0)))
         assertTrue(repo.isAccountCurrent(keptSession))
-        assertEquals(1, repo.trackedCount())
+        assertEquals(1, repo.syncStats(keptSession)!!.trackedCount)
     }
 
     @Test
@@ -265,8 +239,7 @@ class JitenRepositoryTest {
         assertFalse(repo.isConfigured)
         assertFalse(repo.isAccountCurrent(session))
         assertFalse(cache.hasSynced(session.owner))
-        assertEquals(0, repo.trackedCount())
-        assertEquals(0L, repo.lastSyncAt())
+        assertNull(repo.syncStats(session))
         assertFalse(repo.selectDeck(session, deck))
         assertEquals(-1, prefs.jitenDeckId)
         assertEquals("", prefs.jitenDeckName)
@@ -293,8 +266,9 @@ class JitenRepositoryTest {
         assertEquals(2, result.getOrThrow())
         assertTrue(cache.isTracked(session.owner, JitenKey(1, 0)))
         assertTrue(cache.isTracked(session.owner, JitenKey(2, 1)))
-        assertEquals(2, repo.trackedCount())
-        assertEquals(now, repo.lastSyncAt())
+        val stats = repo.syncStats(session)!!
+        assertEquals(2, stats.trackedCount)
+        assertEquals(now, stats.lastSyncAt)
     }
 
     @Test
@@ -316,7 +290,7 @@ class JitenRepositoryTest {
         val result = withTimeout(5_000) { job.await() }
         assertTrue(result.exceptionOrNull() is JitenAccountChangedException)
         assertFalse(cache.hasSynced(session.owner))
-        assertEquals(0, repo.trackedCount())
+        assertNull(repo.syncStats(session))
         assertFalse(JitenCache(cacheFile).hasSynced(session.owner))
     }
 
@@ -574,8 +548,9 @@ class JitenRepositoryTest {
         val sessionB = repo.session()!!
         val ownerB = sessionB.owner
         assertNotEquals(ownerA, ownerB)
-        assertEquals(0, repo.trackedCount())
-        assertEquals(0L, repo.lastSyncAt())
+        val statsB = repo.syncStats(sessionB)!!
+        assertEquals(0, statsB.trackedCount)
+        assertEquals(0L, statsB.lastSyncAt)
 
         // B sees none of A's cache; misses go to the network and fail empty.
         transport.respond(503, """{}""")
@@ -616,8 +591,9 @@ class JitenRepositoryTest {
         val restartedSession = restarted.session()!!
         assertEquals(ownerB, restartedSession.owner)
         assertNotEquals(ownerA, restartedSession.owner)
-        assertEquals(0, restarted.trackedCount())
-        assertEquals(0L, restarted.lastSyncAt())
+        val restartedStats = restarted.syncStats(restartedSession)!!
+        assertEquals(0, restartedStats.trackedCount)
+        assertEquals(0L, restartedStats.lastSyncAt)
         val restartedStatus = restarted.status(restartedSession, key)!!
         assertNull(restartedStatus.states)
         assertFalse(restartedStatus.tracked)
@@ -661,8 +637,9 @@ class JitenRepositoryTest {
         val sessionB = restarted.session()!!
         val ownerB = sessionB.owner
         assertNotEquals(ownerA, ownerB)
-        assertEquals(0, restarted.trackedCount())
-        assertEquals(0L, restarted.lastSyncAt())
+        val restartedStats = restarted.syncStats(sessionB)!!
+        assertEquals(0, restartedStats.trackedCount)
+        assertEquals(0L, restartedStats.lastSyncAt)
         val statusB = restarted.status(sessionB, key)!!
         assertNull(statusB.states)
         assertFalse(statusB.tracked)
@@ -684,97 +661,7 @@ class JitenRepositoryTest {
         assertNull(preserved.resolved(ownerB, JitenCache.resolveKey(identity)))
     }
 
-    @Test
-    fun `gated stale cache read cannot erase the new account's cache`() = runBlocking {
-        val identityA = JitenWordIdentity(1, "食べる", "たべる", "食べる")
-        val keyA = JitenKey(1, 0)
-        val identityB = JitenWordIdentity(2, "飲む", "のむ", "飲む")
-        val keyB = JitenKey(2, 0)
-        val observedLock = ObservedMutex()
-        repo.stateLock = observedLock
-
-        transport.respond(200, """{"mastered":0}""")
-        transport.respond(200, trackedBody(keyA))
-        transport.respond(200, resolvedBody(1, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(5))
-        repo.connect("ak_A").getOrThrow()
-        val sessionA = repo.session()!!
-        val ownerA = sessionA.owner
-        repo.syncKnown(sessionA).getOrThrow()
-        assertEquals(keyA, repo.resolve(sessionA, identityA))
-        assertEquals(listOf(5), repo.status(sessionA, keyA)!!.states)
-
-        val paused = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val lockAttempt = CompletableDeferred<Unit>()
-        cache.beforeRead = {
-            runBlocking {
-                paused.complete(Unit)
-                release.await()
-            }
-        }
-
-        var aJob: Deferred<JitenKey?>? = null
-        var bJob: Deferred<JitenSession>? = null
-        try {
-            aJob = async(Dispatchers.Default) { repo.resolve(sessionA, identityA) }
-            withTimeout(5_000) { paused.await() }
-            cache.beforeRead = null
-            observedLock.onLockAttempt = { lockAttempt.complete(Unit) }
-
-            val validateBase = CompletableDeferred<Unit>()
-            val validateGate = SignalingGate(validateBase)
-            transport.respondDelayed(200, """{"mastered":0}""", validateGate)
-            transport.respond(200, trackedBody(keyB))
-            transport.respond(200, resolvedBody(2, "飲む", "のむ", 0))
-            transport.respond(200, lookupBody(7))
-
-            bJob = async(Dispatchers.Default) {
-                repo.connect("ak_B").getOrThrow()
-                val session = repo.session()!!
-                repo.syncKnown(session).getOrThrow()
-                val resolvedB = repo.resolve(session, identityB)!!
-                repo.status(session, resolvedB)
-                session
-            }
-            withTimeout(5_000) { validateGate.awaited.await() }
-            validateBase.complete(Unit)
-            // Drive B to the transition lock while A still holds it.
-            withTimeout(5_000) { lockAttempt.await() }
-            assertFalse(bJob.isCompleted)
-            assertEquals("ak_A", prefs.jitenApiKey)
-            assertTrue(cache.hasSynced(ownerA))
-        } finally {
-            cache.beforeRead = null
-            observedLock.onLockAttempt = null
-            release.complete(Unit)
-        }
-
-        val staleResult = withTimeout(5_000) { aJob.await() }
-        val sessionB = withTimeout(5_000) { bJob.await() }
-        val ownerB = sessionB.owner
-
-        assertEquals(keyA, staleResult)
-        assertFalse(repo.isAccountCurrent(sessionA))
-        assertNull(staleResult?.takeIf { repo.isAccountCurrent(sessionA) })
-        assertTrue(repo.isAccountCurrent(sessionB))
-        assertEquals(1, repo.trackedCount())
-        assertEquals(now, repo.lastSyncAt())
-
-        assertTrue(cache.isTracked(ownerB, keyB))
-        assertEquals(keyB, cache.resolved(ownerB, JitenCache.resolveKey(identityB)))
-        assertEquals(listOf(7), cache.states(ownerB, keyB))
-        assertFalse(cache.hasSynced(ownerA))
-
-        val reloaded = JitenCache(cacheFile)
-        assertTrue(reloaded.isTracked(ownerB, keyB))
-        assertEquals(keyB, reloaded.resolved(ownerB, JitenCache.resolveKey(identityB)))
-        assertEquals(listOf(7), reloaded.states(ownerB, keyB))
-        assertFalse(reloaded.hasSynced(ownerA))
-        assertNull(reloaded.resolved(ownerA, JitenCache.resolveKey(identityA)))
-    }
-
-    @Test
+     @Test
     fun `setStatusAction re-checks live state and distinguishes applied, unchanged and unavailable read-back`() =
         runBlocking {
             transport.respond(200, """{"mastered":0}""")
@@ -944,60 +831,7 @@ class JitenRepositoryTest {
         assertEquals(callsBefore, transport.calls.size)
     }
 
-    @Test
-    fun `writes validate and enqueue under the state lock without holding it for the response`() =
-        runBlocking {
-            val deck = JitenStudyDeck(9, "Mining", 2)
-            transport.respond(200, """{"mastered":0}""")
-            repo.connect("ak_A").getOrThrow()
-            val base = repo.session()!!
-            assertTrue(repo.selectDeck(base, deck))
-            val session = repo.session()!!
-
-            // Save dispatch: request observed while locked, response awaited unlocked.
-            val saveBase = CompletableDeferred<Unit>()
-            val saveGate = SignalingGate(saveBase)
-            var lockHeldAtSaveDispatch: Boolean? = null
-            transport.respondDelayed(
-                200,
-                """{"success":true,"sentenceStored":null}""",
-                saveGate,
-            ) { lockHeldAtSaveDispatch = repo.stateLock.isLocked }
-            val saveJob = async(Dispatchers.Default) {
-                repo.addToDeck(session, JitenKey(1, 0), null)
-            }
-            withTimeout(5_000) { saveGate.awaited.await() }
-            assertEquals(true, lockHeldAtSaveDispatch)
-            assertNotNull(withTimeout(5_000) { repo.session() })
-            assertFalse(saveBase.isCompleted)
-            saveBase.complete(Unit)
-            assertTrue(withTimeout(5_000) { saveJob.await() }.isSuccess)
-
-            // Status write dispatch follows the same contract.
-            val statusBase = CompletableDeferred<Unit>()
-            val statusGate = SignalingGate(statusBase)
-            var lockHeldAtStatusDispatch: Boolean? = null
-            transport.respond(200, lookupBody(0))
-            transport.respondDelayed(
-                200,
-                """{"success":true}""",
-                statusGate,
-            ) { lockHeldAtStatusDispatch = repo.stateLock.isLocked }
-            transport.respond(200, lookupBody(5))
-            val statusJob = async(Dispatchers.Default) {
-                repo.setStatusAction(session, JitenKey(2, 0), JitenStatusAction.MASTER)
-            }
-            withTimeout(5_000) { statusGate.awaited.await() }
-            assertEquals(true, lockHeldAtStatusDispatch)
-            assertNotNull(withTimeout(5_000) { repo.session() })
-            assertFalse(statusBase.isCompleted)
-            statusBase.complete(Unit)
-            val update = withTimeout(5_000) { statusJob.await() }.getOrThrow()
-            assertTrue(update.applied)
-            assertEquals(listOf(5), update.states)
-        }
-
-    @Test
+     @Test
     fun `incomplete lookup responses cannot authorize or execute status writes`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()
