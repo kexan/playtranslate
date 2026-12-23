@@ -18,6 +18,7 @@ import com.playtranslate.R
 import com.playtranslate.TestSecretCodec
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
+import com.playtranslate.jiten.JitenKey
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenStudyDeck
 import com.playtranslate.jiten.RecordingTransport
@@ -137,6 +138,7 @@ class WordDetailJitenSaveTest {
     private lateinit var dir: File
     private lateinit var prefs: Prefs
     private val transport = RecordingTransport()
+    private lateinit var cache: JitenCache
     private lateinit var repo: JitenRepository
     private lateinit var controller: ActivityController<Host>
     private lateinit var activity: Host
@@ -167,10 +169,11 @@ class WordDetailJitenSaveTest {
         assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
+        cache = JitenCache(File(dir, "cache.json"))
         repo = JitenRepository(
             prefs,
             JitenClient(transport),
-            JitenCache(File(dir, "cache.json")),
+            cache,
         )
         engines[SourceLangId.JA] = engine
         controller = Robolectric.buildActivity(Host::class.java).setup()
@@ -337,6 +340,30 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `tracked word with new state hides the save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        val session = runBlocking { repo.session()!! }
+        cache.bindOwner(session.owner)
+        cache.replaceTracked(session.owner, listOf(JitenKey(3, 0)), 1000L)
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[0]]}""")
+        bindWord("食べる")
+
+        awaitUntil("tracked new word renders New and hides save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        assertFalse("tracked membership hides the New save pill", jitenPill.isVisible)
+        assertEquals(
+            app.resources.getDimensionPixelSize(R.dimen.pt_anki_pill_clearance),
+            content.paddingBottom,
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `unmastering a word reveals the save pill`() {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
@@ -445,6 +472,57 @@ class WordDetailJitenSaveTest {
         )
         awaitUntil("deck selection restores save pill") {
             jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `replacement account clears mastered membership so deck selection restores save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[5]]}""")
+        bindWord("食べる")
+
+        awaitUntil("mastered status hides the save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: Mastered" &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        awaitUntil("replacement account clears chips and hides save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+
+        val newSession = runBlocking { repo.session()!! }
+        assertTrue(
+            runBlocking {
+                repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
+            },
+        )
+        awaitUntil("deck selection restores save pill after account switch") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `dead page does not restore save pill after stale completion`() {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, RESOLVED)
+        transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
+        openWord("食べる")
+
+        jitenPill.performClick()
+        awaitUntil("add request in flight") { entered.isCompleted }
+        ui.alive = false
+        gate.complete(Unit)
+        awaitUntil("dead page keeps save pill hidden") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
         }
         assertTrue(failures.toString(), failures.isEmpty())
     }

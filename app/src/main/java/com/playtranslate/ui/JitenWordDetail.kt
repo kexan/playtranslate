@@ -252,11 +252,15 @@ object JitenWordDetail {
                 if (shown) {
                     // The page can outlive an account switch: clear the chips
                     // that rendered the old session instead of leaving its
-                    // status and action controls on screen.
+                    // status and action controls on screen. Membership read
+                    // for the old account is no longer valid either.
                     repository.accountChanges.first { it != session.generation }
                     if (isAlive()) {
                         withContext(Dispatchers.Main) {
-                            if (isAlive()) removeJitenChips(badgeRow)
+                            if (isAlive()) {
+                                removeJitenChips(badgeRow)
+                                onInJitenChanged?.invoke(false)
+                            }
                         }
                     }
                 }

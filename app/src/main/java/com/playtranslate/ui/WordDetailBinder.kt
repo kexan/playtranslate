@@ -658,7 +658,7 @@ class WordDetailBinder(
 
         fun renderJitenSavePill() {
             val pill = jitenPill ?: return
-            if (jitenSaveEligible(prefs, sourceLangId, jitenPillIdentity)) {
+            if (ui.isAlive && jitenSaveEligible(prefs, sourceLangId, jitenPillIdentity)) {
                 btnAddJiten.isVisible = true
                 content.setPadding(
                     content.paddingLeft,
@@ -933,11 +933,19 @@ class WordDetailBinder(
                     // Account/deck changes or disconnects invalidate the save
                     // pill rendered for the old session: clear it even while a
                     // save is in flight, and refresh it when eligible again.
+                    // An account generation change also drops membership read
+                    // for the previous account; a deck-only change keeps it.
+                    var observedAccountGeneration = repo.currentAccountGeneration()
                     scope.launch {
                         try {
                             merge(repo.accountChanges, repo.deckChanges).collect {
                                 withContext(Dispatchers.Main) {
                                     if (!ui.isAlive) return@withContext
+                                    val generation = repo.currentAccountGeneration()
+                                    if (generation != observedAccountGeneration) {
+                                        observedAccountGeneration = generation
+                                        jitenInJiten = false
+                                    }
                                     renderJitenSavePill()
                                 }
                             }
