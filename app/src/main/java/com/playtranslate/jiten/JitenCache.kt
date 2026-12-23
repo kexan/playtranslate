@@ -51,6 +51,8 @@ class JitenCache(
     private var statesMap: MutableMap<JitenKey, List<Int>> = HashMap()
     private var frequenciesMap: MutableMap<JitenKey, JitenFrequencyCache> = HashMap()
     private var lastSyncAt = 0L
+    /** True when memory has changes not yet written to the cache file. */
+    private var dirty = false
 
     // ── Owner lifecycle ────────────────────────────────────────────────
     /**
@@ -163,7 +165,12 @@ class JitenCache(
         synchronized(lock) {
             ensureLoadedLocked()
             if (owner.isEmpty() || boundOwner != owner) return
-            if (block()) persistLocked()
+            val changed = block()
+            // Retry persistence when a previous attempt failed, even if this
+            // write left memory unchanged.
+            if (changed || dirty) {
+                dirty = !persistLocked()
+            }
         }
     }
 
@@ -174,6 +181,7 @@ class JitenCache(
         statesMap = HashMap()
         frequenciesMap = HashMap()
         lastSyncAt = 0L
+        dirty = false
     }
 
     private fun ensureLoadedLocked() {
@@ -208,7 +216,7 @@ class JitenCache(
         }
     }
 
-    private fun persistLocked() {
+    private fun persistLocked(): Boolean {
         try {
             val dto = JitenCacheFile(
                 version = 1,
@@ -224,17 +232,20 @@ class JitenCache(
             val parent = target.parentFile
             if (parent != null && !parent.exists()) parent.mkdirs()
             val tmp = File(parent, "${target.name}.${System.nanoTime()}.tmp")
+            var renamed = false
             try {
                 tmp.writeText(text)
                 // Rename is atomic on the same filesystem. If it fails, keep
                 // the last good target untouched rather than clobbering it
                 // with a non-atomic copy; the new state stays in memory.
-                tmp.renameTo(target)
+                renamed = tmp.renameTo(target)
             } finally {
                 if (tmp.exists()) tmp.delete()
             }
+            return renamed
         } catch (_: Exception) {
             // Best-effort persistence: memory stays authoritative.
+            return false
         }
     }
 

@@ -145,4 +145,24 @@ class JitenCacheTest {
         assertTrue(cache.isTracked(owner, JitenKey(1, 0)))
         assertFalse(badFile.exists())
     }
+
+    @Test fun `unchanged write retries persistence after a failed save`() {
+        val blocker = File(dir, "blocker").apply { writeText("x") }
+        val badFile = File(blocker, "cache.json")
+        val cache = JitenCache(badFile)
+        cache.bindOwner(owner)
+        val key = JitenKey(1, 0)
+
+        cache.putStates(owner, key, listOf(5))
+        assertEquals(listOf(5), cache.states(owner, key))
+        assertFalse(badFile.exists())
+
+        assertTrue(blocker.delete())
+        assertTrue(blocker.mkdirs())
+        cache.putStates(owner, key, listOf(5))
+
+        assertTrue(badFile.exists())
+        val reloaded = JitenCache(badFile)
+        assertEquals(listOf(5), reloaded.states(owner, key))
+    }
 }
