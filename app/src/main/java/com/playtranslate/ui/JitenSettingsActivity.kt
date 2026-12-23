@@ -197,10 +197,25 @@ class JitenSettingsActivity : SettingsSubPageActivity() {
             isAllCaps = false
             setOnClickListener { connect() }
         }
-        disconnectButton = MaterialButton(this).apply {
+        disconnectButton = MaterialButton(
+            this,
+            null,
+            com.google.android.material.R.attr.materialButtonOutlinedStyle,
+        ).apply {
             text = getString(R.string.jiten_settings_disconnect)
             isAllCaps = false
-            setTextColor(themeColor(R.attr.ptAccent))
+            setTextColor(
+                ColorStateList(
+                    arrayOf(
+                        intArrayOf(-android.R.attr.state_enabled),
+                        intArrayOf(),
+                    ),
+                    intArrayOf(
+                        themeColor(R.attr.ptTextMuted),
+                        themeColor(R.attr.ptText),
+                    ),
+                ),
+            )
             setOnClickListener { disconnect() }
         }
         val actions = LinearLayout(this).apply {

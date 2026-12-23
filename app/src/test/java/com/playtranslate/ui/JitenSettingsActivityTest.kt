@@ -1,6 +1,7 @@
 package com.playtranslate.ui
 
 import android.content.Context
+import android.graphics.Color
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
@@ -11,6 +12,8 @@ import com.google.android.material.button.MaterialButton
 import com.playtranslate.Prefs
 import com.playtranslate.R
 import com.playtranslate.TestSecretCodec
+import com.playtranslate.compositeOver
+import com.playtranslate.themeColor
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenKey
@@ -480,6 +483,49 @@ class JitenSettingsActivityTest {
             "stale resume must not erase B's sync display",
             texts.any { it == bDisplay },
         )
+    }
+
+    private fun contrastRatio(fg: Int, bg: Int): Double {
+        fun channel(c: Int): Double {
+            val s = c / 255.0
+            return if (s <= 0.03928) s / 12.92 else Math.pow((s + 0.055) / 1.055, 2.4)
+        }
+        fun luminance(c: Int) =
+            0.2126 * channel(Color.red(c)) +
+                0.7152 * channel(Color.green(c)) +
+                0.0722 * channel(Color.blue(c))
+        val a = luminance(fg)
+        val b = luminance(bg)
+        return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+    }
+
+    @Test
+    fun `disconnect button label meets contrast in light and dark themes`() {
+        prefs.jitenApiKey = "ak_A"
+        prefs.jitenDeckId = 9
+        prefs.jitenDeckName = "Mining"
+        prefs.accentName = AccentColor.Aqua.name
+        for (mode in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) {
+            prefs.themeMode = mode
+            transport.respond(200, trackedBody(JitenKey(1, 0)))
+            if (::controller.isInitialized) controller.pause().stop().destroy()
+            controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+            val activity = controller.get()
+            val root = activity.window.decorView
+            idle()
+            val disconnect = allViews(root).filterIsInstance<MaterialButton>().single {
+                it.text.toString() == ctx.getString(R.string.jiten_settings_disconnect)
+            }
+            assertEquals("$mode disconnect visibility", View.VISIBLE, disconnect.visibility)
+            assertTrue("$mode disconnect enabled", disconnect.isEnabled)
+            val tint = disconnect.backgroundTintList?.defaultColor ?: Color.TRANSPARENT
+            val fill = compositeOver(tint, activity.themeColor(R.attr.ptCard))
+            val ratio = contrastRatio(disconnect.currentTextColor, fill)
+            assertTrue(
+                "$mode disconnect label contrast $ratio must be at least 4.5:1",
+                ratio >= 4.5,
+            )
+        }
     }
 
     @Test
