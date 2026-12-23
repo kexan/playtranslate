@@ -157,6 +157,7 @@ object JitenWordDetail {
                     var statusKinds = chips.status
                     var statusAction = chips.action
                     var inJiten = chips.inJiten
+                    var membershipKnown = chips.membershipKnown
 
                     fun applyStatus(kinds: List<JitenStatusKind>, action: JitenStatusAction) {
                         statusKinds = kinds
@@ -185,6 +186,18 @@ object JitenWordDetail {
                                 val requested = statusAction
                                 if (requested == JitenStatusAction.NONE) return@setOnClickListener
                                 actionPill.isEnabled = false
+                                // The action may change membership (and its
+                                // read-back may fail): unknown hides the save
+                                // pill until an authoritative result proves it.
+                                membershipKnown = false
+                                inJiten = false
+                                onJitenMembershipChanged?.invoke(
+                                    JitenWordMembership(
+                                        known = false,
+                                        inJiten = false,
+                                        session = session,
+                                    ),
+                                )
                                 scope.launch {
                                     val result = repository.setStatusAction(session, key, requested)
                                     if (!isAlive() || !repository.isAccountCurrent(session)) {
@@ -206,20 +219,35 @@ object JitenWordDetail {
                                                         jitenStatusKinds(update.states, update.tracked),
                                                         jitenStatusAction(update.states),
                                                     )
-                                                    inJiten = jitenInJiten(
-                                                        update.states,
-                                                        update.tracked,
-                                                        update.decks,
-                                                    )
+                                                    if (update.authoritative) {
+                                                        inJiten = jitenInJiten(
+                                                            update.states,
+                                                            update.tracked,
+                                                            update.decks,
+                                                        )
+                                                        membershipKnown = true
+                                                    } else {
+                                                        inJiten = false
+                                                        membershipKnown = false
+                                                    }
                                                     onJitenMembershipChanged?.invoke(
                                                         JitenWordMembership(
-                                                            known = chips.membershipKnown,
+                                                            known = membershipKnown,
                                                             inJiten = inJiten,
                                                             session = session,
                                                         ),
                                                     )
                                                 } else {
                                                     applyStatus(statusKinds, JitenStatusAction.NONE)
+                                                    inJiten = false
+                                                    membershipKnown = false
+                                                    onJitenMembershipChanged?.invoke(
+                                                        JitenWordMembership(
+                                                            known = false,
+                                                            inJiten = false,
+                                                            session = session,
+                                                        ),
+                                                    )
                                                 }
                                             },
                                             onFailure = { error ->

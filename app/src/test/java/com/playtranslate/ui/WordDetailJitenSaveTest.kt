@@ -780,6 +780,156 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `mastering with failed read-back hides save pill and blocks add`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+
+        awaitUntil("New status offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+        val writeGate = CompletableDeferred<Unit>()
+        val writeEntered = CompletableDeferred<Unit>()
+        transport.respond(200, lookupBody(0))
+        transport.respondDelayed(200, """{"success":true}""", writeGate) {
+            writeEntered.complete(Unit)
+        }
+        // Incomplete/deckless read-back: write succeeded, membership unknown.
+        transport.respond(200, """{"result":[[0]]}""")
+
+        actionPill.performClick()
+        awaitUntil("master write in flight") { writeEntered.isCompleted }
+        assertFalse("membership is unknown during the action", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        writeGate.complete(Unit)
+        awaitUntil("failed read-back removes action and keeps pill hidden") {
+            root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        val addCalls = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+        jitenPill.performClick()
+        idle()
+        settle()
+        assertEquals(0, addCalls)
+        assertEquals(
+            addCalls,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `non-authoritative no-op status update does not unhide save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(5))
+        bindWord("食べる")
+
+        awaitUntil("Mastered offers Unmaster and hides pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: Mastered" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Unmaster in Jiten" &&
+                !jitenPill.isVisible
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+        // Live re-check now says New, so Unmaster is a no-op with a cached-state
+        // (non-authoritative) update.
+        transport.respond(200, lookupBody(0))
+
+        actionPill.performClick()
+        awaitUntil("status becomes New with Master action") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                actionPill.text.toString() == "Master in Jiten"
+        }
+        settle()
+        assertFalse("non-authoritative update must not claim absent", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `ambiguous add failure hides save pill and blocks retry`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        transport.respond(500, """{"secret":"do-not-show"}""")
+        openWord("食べる")
+        val before = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+
+        jitenPill.performClick()
+        awaitUntil("save failure toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_failed)
+        }
+        awaitUntil("ambiguous failure hides pill and clears loading") {
+            !jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        val after = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+        assertEquals(before + 1, after)
+
+        jitenPill.performClick()
+        idle()
+        settle()
+        assertEquals(
+            after,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `non-ambiguous deck-missing outcome keeps save pill eligible`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        transport.respond(404, """{}""")
+        openWord("食べる")
+
+        jitenPill.performClick()
+        awaitUntil("deck missing toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+        }
+        awaitUntil("deck-missing outcome restores the pill") {
+            jitenPill.isVisible &&
+                jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `current save shows its toast and hides the pill once the word is in Jiten`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))

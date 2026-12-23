@@ -815,6 +815,7 @@ class JitenRepositoryTest {
             transport.respond(200, lookupBody(3))
             val unchanged = repo.setStatusAction(session, key3, JitenStatusAction.MASTER).getOrThrow()
             assertFalse(unchanged.applied)
+            assertFalse(unchanged.authoritative)
             assertEquals(listOf(3), unchanged.states)
             assertFalse(unchanged.tracked)
             assertEquals(callsBefore3 + 1, transport.calls.size)
@@ -827,6 +828,7 @@ class JitenRepositoryTest {
             transport.respond(200, lookupBody(5))
             val appliedMaster = repo.setStatusAction(session, key4, JitenStatusAction.MASTER).getOrThrow()
             assertTrue(appliedMaster.applied)
+            assertTrue(appliedMaster.authoritative)
             assertEquals(listOf(5), appliedMaster.states)
             assertFalse(appliedMaster.tracked)
             val masterCalls = transport.calls.takeLast(3)
@@ -843,6 +845,7 @@ class JitenRepositoryTest {
             transport.respond(200, lookupBody(5, 6))
             val appliedUnmaster = repo.setStatusAction(session, key5, JitenStatusAction.UNMASTER).getOrThrow()
             assertTrue(appliedUnmaster.applied)
+            assertTrue(appliedUnmaster.authoritative)
             assertEquals(listOf(5, 6), appliedUnmaster.states)
             assertTrue(transport.calls.takeLast(3)[1].body!!.contains("neverForget-remove"))
 
@@ -853,6 +856,7 @@ class JitenRepositoryTest {
             transport.respond(503, """{}""")
             val noReadBack = repo.setStatusAction(session, key6, JitenStatusAction.MASTER).getOrThrow()
             assertTrue(noReadBack.applied)
+            assertFalse(noReadBack.authoritative)
             assertNull(noReadBack.states)
             assertNull(cache.states(owner, key6))
 
@@ -988,6 +992,7 @@ class JitenRepositoryTest {
                 val unchanged = repo.setStatusAction(session, key, JitenStatusAction.MASTER)
                     .getOrThrow()
                 assertFalse(unchanged.applied)
+                assertFalse(unchanged.authoritative)
                 assertEquals(listOf(99), unchanged.states)
                 assertEquals(callsBefore + 1, transport.calls.size)
             } else {
@@ -1008,6 +1013,7 @@ class JitenRepositoryTest {
         transport.respond(200, lookupBody(5))
         val applied = repo.setStatusAction(session, key3, JitenStatusAction.MASTER).getOrThrow()
         assertTrue(applied.applied)
+        assertTrue(applied.authoritative)
         assertEquals(listOf(5), applied.states)
         assertEquals(setStateCallsBefore + 1, transport.calls.count {
             it.url.endsWith("/srs/set-vocabulary-state")
@@ -1359,9 +1365,9 @@ class JitenRepositoryTest {
 
         val lookupBase = CompletableDeferred<Unit>()
         val lookupGate = SignalingGate(lookupBase)
-        transport.respondDelayed(200, lookupBody(1), lookupGate)
+        transport.respondDelayed(200, lookupBody(1, decks = listOf(3)), lookupGate)
         transport.respond(200, """{"success":true}""")
-        transport.respond(200, lookupBody(5))
+        transport.respond(200, lookupBody(5, decks = listOf(7)))
 
         val batchJob = async(Dispatchers.Default) {
             repo.resolveStatuses(session, listOf(identity))
@@ -1369,16 +1375,27 @@ class JitenRepositoryTest {
         withTimeout(5_000) { lookupGate.awaited.await() }
 
         val review = repo.reviewWord(session, key, JitenReviewRating.GOOD).getOrThrow()!!
-        assertEquals(JitenStatusSnapshot(listOf(5), tracked = false, authoritative = true), review)
+        assertEquals(
+            JitenStatusSnapshot(
+                listOf(5),
+                tracked = false,
+                authoritative = true,
+                decks = listOf(7),
+            ),
+            review,
+        )
         assertEquals(listOf(5), cache.states(session.owner, key))
+        assertEquals(listOf(7), cache.decks(session.owner, key))
 
         lookupBase.complete(Unit)
         val batch = withTimeout(5_000) { batchJob.await() }.getOrThrow()
         val resolved = batch.getValue(identity)
         assertEquals(key, resolved.key)
         assertEquals(listOf(5), resolved.snapshot.states)
+        assertEquals(listOf(7), resolved.snapshot.decks)
         assertFalse(resolved.snapshot.authoritative)
         assertEquals(listOf(5), cache.states(session.owner, key))
+        assertEquals(listOf(7), cache.decks(session.owner, key))
     }
 
     @Test

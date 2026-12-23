@@ -518,6 +518,7 @@ class JitenRepository(
                         states = cache.states(session.owner, key),
                         tracked = tracked(),
                         decks = cache.decks(session.owner, key).orEmpty(),
+                        authoritative = false,
                     )
                     return@withContext
                 }
@@ -540,6 +541,7 @@ class JitenRepository(
                         states = null,
                         tracked = tracked(),
                         decks = effectiveDecks,
+                        authoritative = false,
                     )
                 } else {
                     val allowed = jitenStatusAction(effectiveStates)
@@ -549,6 +551,7 @@ class JitenRepository(
                             states = effectiveStates,
                             tracked = tracked(),
                             decks = effectiveDecks,
+                            authoritative = false,
                         )
                     }
                 }
@@ -623,6 +626,7 @@ class JitenRepository(
                         states = states,
                         tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key),
                         decks = decks,
+                        authoritative = effectiveFresh != null,
                     ),
                 )
             }

@@ -960,15 +960,30 @@ class WordDetailBinder(
                                 )
                                 withContext(Dispatchers.Main) {
                                     if (ui.isAlive) {
-                                        if (repo.currentAccountGeneration() ==
-                                            boundSession.generation &&
-                                            saved is JitenSaveOutcome.Added
+                                        if (repo.currentAccountGeneration() !=
+                                            boundSession.generation
                                         ) {
-                                            jitenMembership = JitenWordMembership(
-                                                known = true,
-                                                inJiten = true,
-                                                session = boundSession,
-                                            )
+                                            jitenMembership = JitenWordMembership()
+                                        } else {
+                                            when (saved) {
+                                                is JitenSaveOutcome.Added -> {
+                                                    jitenMembership = JitenWordMembership(
+                                                        known = true,
+                                                        inJiten = true,
+                                                        session = boundSession,
+                                                    )
+                                                }
+                                                // Ambiguous failure: the server may have
+                                                // applied the write even if the response
+                                                // was lost, so membership is unknown and
+                                                // the pill stays hidden until re-read.
+                                                is JitenSaveOutcome.Failed -> {
+                                                    jitenMembership = JitenWordMembership()
+                                                }
+                                                is JitenSaveOutcome.NoDeck,
+                                                is JitenSaveOutcome.DeckMissing,
+                                                is JitenSaveOutcome.WordNotResolved -> Unit
+                                            }
                                         }
                                         if (repo.isDeckCurrent(boundSession)) {
                                             Toast.makeText(
@@ -984,7 +999,15 @@ class WordDetailBinder(
                                 throw e
                             } catch (_: Throwable) {
                                 // Optional Jiten action: a preference/storage
-                                // error must not take the word page down.
+                                // error must not take the word page down, but
+                                // an interrupted/unexpected failure is not proof
+                                // the word is still absent from Jiten.
+                                withContext(NonCancellable + Dispatchers.Main) {
+                                    if (ui.isAlive) {
+                                        jitenMembership = JitenWordMembership()
+                                        renderJitenSavePill()
+                                    }
+                                }
                             } finally {
                                 withContext(NonCancellable + Dispatchers.Main) {
                                     jitenSaving = false

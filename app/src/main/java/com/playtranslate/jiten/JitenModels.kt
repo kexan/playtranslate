@@ -21,12 +21,15 @@ data class JitenStatusSnapshot(
 
 /** Outcome of a Jiten status action. [applied] is true once the set-state
  *  request succeeded; [states] is the re-read live state (null when the
- *  read-back failed) or the live state that made the action a no-op. */
+ *  read-back failed) or the live state that made the action a no-op;
+ *  [authoritative] is true only when the post-action lookup was a current
+ *  live read with aligned states and decks (never cache fallback). */
 data class JitenStatusUpdate(
     val applied: Boolean,
     val states: List<Int>?,
     val tracked: Boolean,
     val decks: List<Int> = emptyList(),
+    val authoritative: Boolean = false,
 )
 
 /** One authenticated `reader/lookup-vocabulary` row: the word's known
