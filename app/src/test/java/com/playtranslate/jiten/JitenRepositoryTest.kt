@@ -1197,6 +1197,40 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `setStatusAction is not cancelled by a concurrent newer eligible state read`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val key = JitenKey(4, 0)
+        val liveBase = CompletableDeferred<Unit>()
+        val liveGate = SignalingGate(liveBase)
+        transport.respondDelayed(200, lookupBody(0), liveGate)
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(5))
+
+        val actionJob = async(Dispatchers.Default) {
+            repo.setStatusAction(session, key, JitenStatusAction.MASTER)
+        }
+        withTimeout(5_000) { liveGate.awaited.await() }
+
+        val concurrent = repo.status(session, key)!!
+        assertEquals(
+            JitenStatusSnapshot(listOf(0), tracked = false, authoritative = true),
+            concurrent,
+        )
+        assertEquals(listOf(0), cache.states(session.owner, key))
+
+        liveBase.complete(Unit)
+        val update = withTimeout(5_000) { actionJob.await() }.getOrThrow()
+        assertTrue(update.applied)
+        assertEquals(listOf(5), update.states)
+        assertEquals(listOf(5), cache.states(session.owner, key))
+        val setCall = transport.calls.single { it.url.endsWith("/srs/set-vocabulary-state") }
+        assertTrue(setCall.body!!.contains("neverForget-add"))
+    }
+
+    @Test
     fun `in-flight pre-review batch lookup cannot overwrite review refresh`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

@@ -50,12 +50,23 @@ class JitenRepository(
     private val syncMutex = Mutex()
     private val _accountChanges = MutableStateFlow(0L)
     private val _deckChanges = MutableStateFlow(0L)
-    /** Monotonic sequence for state lookups/mutations, guarded by [stateLock].
-     *  A state lookup may only publish its snapshot/cache update when its
-     *  sequence is newer than every already-applied state operation for that
-     *  key, so a slow pre-review lookup cannot overwrite a review refresh. */
+    /** Monotonic sequence for state lookups, guarded by [stateLock]. A state
+     *  lookup may only publish its snapshot/cache update when its read
+     *  sequence is newer than every already-applied read for that key, so a
+     *  slow pre-review lookup cannot overwrite a review refresh. */
     private var stateReadSeq = 0L
-    private val latestStateSeq = HashMap<JitenKey, Long>()
+    private val latestStateReadSeq = HashMap<JitenKey, Long>()
+    /** Separate per-key mutation sequence: only account/session rotation or a
+     *  newer mutation may invalidate a user action; a concurrent read must
+     *  never cancel it. */
+    private var stateMutationSeq = 0L
+    private val latestStateMutationSeq = HashMap<JitenKey, Long>()
+
+    private data class StateRead<T>(
+        val readSeq: Long,
+        val mutationSeq: Long,
+        val value: T,
+    )
 
     /** Emits the account generation after every account switch/disconnect so
      *  already-open pages can clear controls bound to the old session. */
@@ -227,12 +238,12 @@ class JitenRepository(
             if (!isAccountCurrentLocked(session)) return@withLock null
             withContext(Dispatchers.IO) {
                 fun tracked() = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key)
-                val fetched = fetchedPair?.second
-                val seq = fetchedPair?.first
-                if (fetched != null && seq != null && seq > (latestStateSeq[key] ?: 0L)) {
+                val fetched = fetchedPair?.value
+                val seq = fetchedPair?.readSeq
+                if (fetched != null && seq != null && seq > (latestStateReadSeq[key] ?: 0L)) {
                     cache.bindOwner(session.owner)
                     cache.putStates(session.owner, key, fetched)
-                    latestStateSeq[key] = seq
+                    latestStateReadSeq[key] = seq
                     JitenStatusSnapshot(fetched, tracked = tracked(), authoritative = true)
                 } else {
                     JitenStatusSnapshot(
@@ -339,9 +350,9 @@ class JitenRepository(
                 client.lookupKnownStatesBatch(session.apiKey, uniqueKeys)
             }
             if (statesResponse.isSuccess) {
-                val (seq, rows) = statesResponse.getOrThrow()
-                fetchedSeq = seq
-                fetchedStates = rows
+                val read = statesResponse.getOrThrow()
+                fetchedSeq = read.readSeq
+                fetchedStates = read.value
             } else if (statesResponse.exceptionOrNull() is JitenAccountChangedException) {
                 return Result.failure(JitenAccountChangedException())
             }
@@ -360,7 +371,7 @@ class JitenRepository(
                 val stateWrites = LinkedHashMap<JitenKey, List<Int>>()
                 if (fetched != null) {
                     uniqueKeys.forEachIndexed { index, key ->
-                        if (fetchedSeq > (latestStateSeq[key] ?: 0L)) {
+                        if (fetchedSeq > (latestStateReadSeq[key] ?: 0L)) {
                             stateWrites[key] = fetched[index]
                         }
                     }
@@ -374,7 +385,7 @@ class JitenRepository(
                     )
                 }
                 for (key in stateWrites.keys) {
-                    latestStateSeq[key] = fetchedSeq
+                    latestStateReadSeq[key] = fetchedSeq
                 }
                 val hasSynced = cache.hasSynced(session.owner)
                 val result = LinkedHashMap<JitenWordIdentity, JitenResolvedStatus>()
@@ -456,46 +467,55 @@ class JitenRepository(
             return Result.failure(IllegalArgumentException("no Jiten status action"))
         }
 
-        val liveResult = dispatchStateRead(session) {
+        val liveResult = dispatchStateRead(session, mutationKey = key) {
             client.lookupKnownStates(session.apiKey, key)
         }
         if (liveResult.isFailure) {
             return Result.failure(liveResult.exceptionOrNull()!!)
         }
-        val (liveSeq, live) = liveResult.getOrThrow()
+        val liveRead = liveResult.getOrThrow()
+        val liveSeq = liveRead.readSeq
+        val live = liveRead.value
 
         var staleEarly = false
         var earlyUpdate: JitenStatusUpdate? = null
-        var supersededUpdate: JitenStatusUpdate? = null
+        var invalidatedUpdate: JitenStatusUpdate? = null
         stateLock.withLock {
             if (!isAccountCurrentLocked(session)) {
                 staleEarly = true
                 return@withLock
             }
             withContext(Dispatchers.IO) {
-                if (liveSeq <= (latestStateSeq[key] ?: 0L)) {
-                    supersededUpdate = JitenStatusUpdate(
+                val tracked = { cache.hasSynced(session.owner) && cache.isTracked(session.owner, key) }
+                // A newer mutation (e.g. a review) invalidates this action; a
+                // newer read only owns cache publication order and must not
+                // cancel a still-eligible user action.
+                if ((latestStateMutationSeq[key] ?: 0L) != liveRead.mutationSeq) {
+                    invalidatedUpdate = JitenStatusUpdate(
                         applied = false,
                         states = cache.states(session.owner, key),
-                        tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key),
+                        tracked = tracked(),
                     )
                     return@withContext
                 }
-                cache.bindOwner(session.owner)
-                cache.putStates(session.owner, key, live)
-                latestStateSeq[key] = liveSeq
+                val published = liveSeq > (latestStateReadSeq[key] ?: 0L)
+                if (published) {
+                    cache.bindOwner(session.owner)
+                    cache.putStates(session.owner, key, live)
+                    latestStateReadSeq[key] = liveSeq
+                }
                 val allowed = jitenStatusAction(live)
                 if (allowed != action) {
                     earlyUpdate = JitenStatusUpdate(
                         applied = false,
-                        states = live,
-                        tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key),
+                        states = if (published) live else cache.states(session.owner, key),
+                        tracked = tracked(),
                     )
                 }
             }
         }
         if (staleEarly) return Result.failure(JitenAccountChangedException())
-        supersededUpdate?.let { return Result.success(it) }
+        invalidatedUpdate?.let { return Result.success(it) }
         earlyUpdate?.let { return Result.success(it) }
 
         val state = if (action == JitenStatusAction.MASTER) "neverForget-add" else "neverForget-remove"
@@ -513,7 +533,8 @@ class JitenRepository(
         stateLock.withLock {
             if (isAccountCurrentLocked(session)) {
                 invalidationSeq = ++stateReadSeq
-                latestStateSeq[key] = invalidationSeq
+                latestStateReadSeq[key] = invalidationSeq
+                latestStateMutationSeq[key] = ++stateMutationSeq
             }
         }
 
@@ -529,20 +550,20 @@ class JitenRepository(
                 return@withLock Result.failure(JitenAccountChangedException())
             }
             withContext(Dispatchers.IO) {
-                val effectiveFresh = freshPair?.takeIf { it.first > (latestStateSeq[key] ?: 0L) }
+                val effectiveFresh = freshPair?.takeIf { it.readSeq > (latestStateReadSeq[key] ?: 0L) }
                 if (effectiveFresh != null) {
                     cache.bindOwner(session.owner)
-                    cache.putStates(session.owner, key, effectiveFresh.second)
-                    latestStateSeq[key] = effectiveFresh.first
+                    cache.putStates(session.owner, key, effectiveFresh.value)
+                    latestStateReadSeq[key] = effectiveFresh.readSeq
                 } else if (freshPair == null &&
                     invalidationSeq > 0L &&
-                    (latestStateSeq[key] ?: 0L) <= invalidationSeq
+                    (latestStateReadSeq[key] ?: 0L) <= invalidationSeq
                 ) {
                     cache.bindOwner(session.owner)
                     cache.removeStates(session.owner, key)
                 }
                 val states = when {
-                    effectiveFresh != null -> effectiveFresh.second
+                    effectiveFresh != null -> effectiveFresh.value
                     freshPair != null -> cache.states(session.owner, key)
                     else -> null
                 }
@@ -590,8 +611,10 @@ class JitenRepository(
                 false
             } else {
                 // The review may change server state; older in-flight state
-                // lookups must not overwrite the refresh that follows.
-                latestStateSeq[key] = ++stateReadSeq
+                // lookups must not overwrite the refresh that follows, and any
+                // concurrent user status action is invalidated.
+                latestStateReadSeq[key] = ++stateReadSeq
+                latestStateMutationSeq[key] = ++stateMutationSeq
                 true
             }
         }
@@ -609,15 +632,15 @@ class JitenRepository(
                 return@withLock Result.failure(JitenAccountChangedException())
             }
             withContext(Dispatchers.IO) {
-                val effectiveFresh = freshPair?.takeIf { it.first > (latestStateSeq[key] ?: 0L) }
+                val effectiveFresh = freshPair?.takeIf { it.readSeq > (latestStateReadSeq[key] ?: 0L) }
                 if (effectiveFresh != null) {
                     cache.bindOwner(session.owner)
-                    cache.putStatesAll(session.owner, mapOf(key to effectiveFresh.second))
-                    latestStateSeq[key] = effectiveFresh.first
+                    cache.putStatesAll(session.owner, mapOf(key to effectiveFresh.value))
+                    latestStateReadSeq[key] = effectiveFresh.readSeq
                 }
                 val tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key)
                 val snapshot = if (effectiveFresh != null) {
-                    JitenStatusSnapshot(effectiveFresh.second, tracked = tracked, authoritative = true)
+                    JitenStatusSnapshot(effectiveFresh.value, tracked = tracked, authoritative = true)
                 } else {
                     JitenStatusSnapshot(
                         states = cache.states(session.owner, key),
@@ -714,21 +737,27 @@ class JitenRepository(
 
     /**
      * Like [dispatchIfLocked] for state reads: also allocates the next state
-     * sequence under [stateLock] so a late answer can be rejected when a newer
-     * state operation has already been applied for its key.
+     * read sequence under [stateLock]. When [mutationKey] is set, captures that
+     * key's mutation sequence at dispatch too, so a user action can later tell
+     * whether a newer mutation (not merely another read) invalidated it.
      */
     private suspend fun <T> dispatchStateRead(
         session: JitenSession,
+        mutationKey: JitenKey? = null,
         request: suspend () -> T,
-    ): Result<Pair<Long, T>> = coroutineScope {
+    ): Result<StateRead<T>> = coroutineScope {
         var stale = false
         var seq = 0L
+        var mutationSeq = 0L
         val deferred: Deferred<Result<T>>? = stateLock.withLock {
             if (!isAccountCurrentLocked(session)) {
                 stale = true
                 null
             } else {
                 seq = ++stateReadSeq
+                if (mutationKey != null) {
+                    mutationSeq = latestStateMutationSeq[mutationKey] ?: 0L
+                }
                 async(start = CoroutineStart.UNDISPATCHED) {
                     runCatchingNonCancellation { request() }
                 }
@@ -737,7 +766,7 @@ class JitenRepository(
         if (stale || deferred == null) {
             Result.failure(JitenAccountChangedException())
         } else {
-            deferred.await().map { seq to it }
+            deferred.await().map { StateRead(seq, mutationSeq, it) }
         }
     }
 
