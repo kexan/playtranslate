@@ -248,10 +248,11 @@ class FrozenReviewDefinitionsTest {
         // wide from x = 200 in the frame, so 100 px from x = 100 on screen,
         // grown by the box's pad.
         val pad = WordLookupSession.BOX_PAD_DP * activity.resources.displayMetrics.density
+        val padY = WordLookupSession.BOX_PAD_Y_DP * activity.resources.displayMetrics.density
         val box = view.shownBoxes[0].rect
         assertEquals(100f - pad, box.left, 0.5f)
-        assertEquals(300f - pad, box.top, 0.5f)
-        assertEquals(330f + pad, box.bottom, 0.5f)
+        assertEquals(300f - padY, box.top, 0.5f)
+        assertEquals(330f + padY, box.bottom, 0.5f)
         assertFalse("the tool was never asked to paint its own", "show" in presenter.calls || "update" in presenter.calls)
         assertEquals("and whatever it had over the frame is taken down", "hide", presenter.calls.last())
     }

@@ -23,6 +23,10 @@ class TapLookupGeometryTest {
     private val pad = 3f
     private val gap = 2f
 
+    private val boxPad = WordLookupSession.BOX_PAD_DP
+    private val boxPadY = WordLookupSession.BOX_PAD_Y_DP
+    private val boxGap = WordLookupSession.BOX_GAP_DP
+
     /** Uniform symbols for the non-space characters of [text], [w] px each
      *  from [left], on a horizontal line [top]..[bottom]. */
     private fun horizontal(text: String, left: Int = 100, w: Int = 10, top: Int = 50, bottom: Int = 70) =
@@ -83,6 +87,86 @@ class TapLookupGeometryTest {
         assertEquals(RectF(-3f, -3f, 23f, 13f), boxes[0].rect)
         assertEquals(RectF(27f, -3f, 53f, 13f), boxes[1].rect)
         assertEquals(listOf(2, 2), boxes.map { it.lineIndex })
+    }
+
+    @Test fun `Definitions boxes use the horizontal pad across and the vertical pad down`() {
+        val line = horizontal("hello world")
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("hello", "world"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        // "hello" is chars 0..4 (100..150), "world" chars 6..10 (160..210).
+        assertEquals(RectF(96f, 45f, 152.5f, 75f), boxes[0].rect)
+        assertEquals(RectF(157.5f, 45f, 214f, 75f), boxes[1].rect)
+        assertEquals(4f, 100f - boxes[0].rect.left)
+        assertEquals(5f, 50f - boxes[0].rect.top)
+        assertEquals(5f, boxes[1].rect.left - boxes[0].rect.right)
+    }
+
+    @Test fun `Definitions boxes on a vertical column use the vertical pad along the flow and the horizontal pad across`() {
+        val line = OcrManager.OcrLine(
+            text = "日本語",
+            bounds = Rect(200, 100, 220, 160),
+            symbols = listOf(
+                OcrManager.SymbolBox("日", Rect(200, 100, 220, 120), 0),
+                OcrManager.SymbolBox("本", Rect(200, 120, 220, 140), 1),
+                OcrManager.SymbolBox("語", Rect(200, 140, 220, 160), 2),
+            ),
+            orientation = TextOrientation.VERTICAL,
+        )
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("日本", "語"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        assertEquals(RectF(196f, 95f, 224f, 137.5f), boxes[0].rect)
+        assertEquals(RectF(196f, 142.5f, 224f, 165f), boxes[1].rect)
+        assertEquals(5f, boxes[1].rect.top - boxes[0].rect.bottom)
+    }
+
+    @Test fun `Definitions boxes on a slanted line keep their flow and cross pads in the deskewed frame`() {
+        val line = OcrManager.OcrLine(
+            text = "ab",
+            bounds = Rect(150, 70, 250, 130),
+            angleDeg = 30f,
+            orientedWidth = 100f,
+            orientedHeight = 20f,
+        )
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("a", "b"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        assertEquals(30f, boxes[0].angleDeg)
+        assertEquals(RectF(146f, 85f, 197.5f, 115f), boxes[0].rect)
+        assertEquals(RectF(202.5f, 85f, 254f, 115f), boxes[1].rect)
+    }
+
+    @Test fun `a token narrower than the gap still gets a valid sliver box`() {
+        // A 1 px token squeezed between two touching tokens: the full 5 dp gap
+        // would invert its box, so it keeps a sliver at its centre instead.
+        val line = OcrManager.OcrLine(
+            text = "abc",
+            bounds = Rect(0, 0, 30, 10),
+            symbols = listOf(
+                OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
+                OcrManager.SymbolBox("b", Rect(10, 0, 11, 10), 1),
+                OcrManager.SymbolBox("c", Rect(11, 0, 30, 10), 2),
+            ),
+        )
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("a", "b", "c"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+        assertTrue(boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
+        assertEquals(RectF(10f, -5f, 11f, 15f), boxes[1].rect)
+    }
+
+    @Test fun `the Definitions box spacing constants are the agreed values`() {
+        assertEquals(4f, WordLookupSession.BOX_PAD_DP)
+        assertEquals(5f, WordLookupSession.BOX_PAD_Y_DP)
+        assertEquals(5f, WordLookupSession.BOX_GAP_DP)
     }
 
     @Test fun `a vertical line's boxes span each word down the column, across its width`() {

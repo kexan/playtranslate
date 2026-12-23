@@ -279,7 +279,9 @@ internal class WordLookupSession(
     ): List<TapLookupGeometry.WordBox> = lines.indices.flatMap { i ->
         TapLookupGeometry.wordBoxes(
             lines[i], i, tokens[i].map { it.surface },
-            padPx = BOX_PAD_DP * density, gapPx = BOX_GAP_DP * density,
+            padPx = BOX_PAD_DP * density,
+            gapPx = BOX_GAP_DP * density,
+            padYPx = BOX_PAD_Y_DP * density,
         )
     }
 
@@ -631,10 +633,12 @@ internal class WordLookupSession(
 
     companion object {
         private const val TAG = "WordLookup"
-        /** A box's growth past the word's extent on every side. */
-        const val BOX_PAD_DP = 3f
+        /** A box's growth past the word's extent on the horizontal axis. */
+        const val BOX_PAD_DP = 4f
+        /** A box's growth past the word's extent on the vertical axis. */
+        const val BOX_PAD_Y_DP = 5f
         /** The least gap between neighbouring boxes along a line. */
-        const val BOX_GAP_DP = 2f
+        const val BOX_GAP_DP = 5f
         /** How far from a box a tap still picks it, the closest when several. */
         const val BUFFER_DP = 24f
     }

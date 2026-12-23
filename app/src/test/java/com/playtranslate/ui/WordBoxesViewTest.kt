@@ -48,6 +48,11 @@ class WordBoxesViewTest {
      *  its middle, away from the rounded corners. */
     private fun edgeAlpha(left: Int): Int = Color.alpha(edgePixel(left))
 
+    @Test fun `box corners use the agreed radius and stroke`() {
+        assertEquals(4f, WordBoxesView.BOX_RADIUS_DP)
+        assertEquals(2f, WordBoxesView.BOX_STROKE_DP)
+    }
+
     @Test fun `every box is outlined until some are named, then only those, and every box again for none`() {
         view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
         assertTrue(edgeAlpha(100) > 0)

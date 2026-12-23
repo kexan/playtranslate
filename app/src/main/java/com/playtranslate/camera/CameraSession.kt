@@ -1091,6 +1091,7 @@ class CameraSession(
                         lines[i], i, tokens[i].map { it.surface },
                         padPx = WordLookupSession.BOX_PAD_DP * perViewPx,
                         gapPx = WordLookupSession.BOX_GAP_DP * perViewPx,
+                        padYPx = WordLookupSession.BOX_PAD_Y_DP * perViewPx,
                     ).map { LiveWord(it, lineKey = i, lineText = lines[i].text) }
                 }
                 val shown = Shown.Words(words)

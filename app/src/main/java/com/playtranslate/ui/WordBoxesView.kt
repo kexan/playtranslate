@@ -219,7 +219,7 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
 
     companion object {
         const val BOX_STROKE_DP = 2f
-        const val BOX_RADIUS_DP = 6f
+        const val BOX_RADIUS_DP = 4f
 
         /** The paint every word's box is stroked with, [widthPx] wide in
          *  the canvas's own units. */

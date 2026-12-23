@@ -82,11 +82,12 @@ internal object TapLookupGeometry {
      * lines), one per token of [surfaces] (the line's tokenization, in line
      * order) that [DragLookupController.placeTokensOnLine] places. Across the
      * line a box spans the token's extent; along the other axis, the line's
-     * own extent; both grow by [padPx]. Along the line, a box never grows
-     * past the midpoint to its neighbour less half of [gapPx], so words that
-     * touch (unspaced scripts) keep [gapPx] between their strokes.
-     * Neighbours are taken in screen order, not token order, so a line laid
-     * out right to left keeps its gaps.
+     * own extent; both grow by padding, [padPx] on the horizontal/screen X
+     * axis and [padYPx] on the vertical/screen Y axis. Along the flow axis,
+     * a box never grows past the midpoint to its neighbour less half of
+     * [gapPx], so words that touch (unspaced scripts) keep [gapPx] between
+     * their strokes. Neighbours are taken in screen order, not token order,
+     * so a line laid out right to left keeps its gaps.
      */
     fun wordBoxes(
         line: OcrManager.OcrLine,
@@ -94,16 +95,24 @@ internal object TapLookupGeometry {
         surfaces: List<String>,
         padPx: Float,
         gapPx: Float,
+        padYPx: Float = padPx,
     ): List<WordBox> {
         val placed = DragLookupController.placeTokensOnLine(line, surfaces)
         if (placed.isEmpty()) return emptyList()
+        val rotated = line.angleDeg != 0f
+        val vertical = line.orientation == TextOrientation.VERTICAL
+        // A vertical column flows down Y, so its flow pad is the vertical
+        // pad; a horizontal line and a slanted line's deskewed frame flow
+        // along X, so theirs is the horizontal pad.
+        val flowPad = if (vertical && !rotated) padYPx else padPx
+        val crossPad = if (vertical && !rotated) padPx else padYPx
         val order = placed.indices.sortedBy { placed[it].start }
         val lo = FloatArray(placed.size)
         val hi = FloatArray(placed.size)
         for ((rank, i) in order.withIndex()) {
             val p = placed[i]
-            var from = p.start - padPx
-            var to = p.end + padPx
+            var from = p.start - flowPad
+            var to = p.end + flowPad
             order.getOrNull(rank - 1)?.let { prev ->
                 from = max(from, (placed[prev].end + p.start) / 2f + gapPx / 2f)
             }
@@ -121,13 +130,12 @@ internal object TapLookupGeometry {
             hi[i] = to
         }
         val bounds = line.bounds
-        val vertical = line.orientation == TextOrientation.VERTICAL
         return placed.mapIndexed { i, p ->
             when {
-                line.angleDeg != 0f -> {
+                rotated -> {
                     val cx = bounds.exactCenterX()
                     val cy = bounds.exactCenterY()
-                    val halfH = line.orientedHeight / 2f + padPx
+                    val halfH = line.orientedHeight / 2f + crossPad
                     WordBox(
                         lineIndex, p.tokenIndex, p.charOffset, p.surface,
                         RectF(cx + lo[i], cy - halfH, cx + hi[i], cy + halfH),
@@ -136,11 +144,11 @@ internal object TapLookupGeometry {
                 }
                 vertical -> WordBox(
                     lineIndex, p.tokenIndex, p.charOffset, p.surface,
-                    RectF(bounds.left - padPx, lo[i], bounds.right + padPx, hi[i]),
+                    RectF(bounds.left - crossPad, lo[i], bounds.right + crossPad, hi[i]),
                 )
                 else -> WordBox(
                     lineIndex, p.tokenIndex, p.charOffset, p.surface,
-                    RectF(lo[i], bounds.top - padPx, hi[i], bounds.bottom + padPx),
+                    RectF(lo[i], bounds.top - crossPad, hi[i], bounds.bottom + crossPad),
                 )
             }
         }

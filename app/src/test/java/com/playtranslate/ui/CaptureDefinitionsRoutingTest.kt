@@ -192,7 +192,7 @@ class CaptureDefinitionsRoutingTest {
 
     /** How far below the top line a tap still picks one of its words: the
      *  box's pad and the tap buffer past its bottom. */
-    private val wordsReach get() = 120 + (WordLookupSession.BOX_PAD_DP + WordLookupSession.BUFFER_DP) * density
+    private val wordsReach get() = 120 + (WordLookupSession.BOX_PAD_Y_DP + WordLookupSession.BUFFER_DP) * density
 
     /** A y between the top line's reach and [limit], clear of both. */
     private fun gapAbove(limit: Float): Float {
@@ -422,7 +422,7 @@ class CaptureDefinitionsRoutingTest {
         bind(o, top)
 
         // 20dp below "hello"'s grown box: inside the tap buffer.
-        tap(o, 70f, 120 + (WordLookupSession.BOX_PAD_DP + 20) * density)
+        tap(o, 70f, 120 + (WordLookupSession.BOX_PAD_Y_DP + 20) * density)
 
         assertEquals(0, selected(o))
         assertTrue(dismissals.isEmpty())

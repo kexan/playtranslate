@@ -888,7 +888,11 @@ class WordLookupSessionTest {
         assertFalse("no tokenization to wait for", session.pending)
         assertEquals(1, tokenized)
         assertEquals(listOf("hello", "world"), view.shownBoxes.map { it.surface })
-        assertEquals("the boxes are on the moved line", 400f - 3f * ctx.resources.displayMetrics.density, view.shownBoxes[0].rect.top)
+        assertEquals(
+            "the boxes are on the moved line",
+            400f - WordLookupSession.BOX_PAD_Y_DP * ctx.resources.displayMetrics.density,
+            view.shownBoxes[0].rect.top,
+        )
         assertTrue("a tap where the word is now picks it", session.onTapAt(190f, 415f))
         assertEquals(0, selected())
         assertEquals("the first load's settle is the only one reported", emptyList<Boolean>(), settled)
@@ -943,7 +947,11 @@ class WordLookupSessionTest {
 
         assertEquals("tokenized once", 1, tokenized)
         assertEquals(listOf("hello", "world"), view.shownBoxes.map { it.surface })
-        assertEquals("at the last place they were moved to", 400f - 3f * ctx.resources.displayMetrics.density, view.shownBoxes[0].rect.top)
+        assertEquals(
+            "at the last place they were moved to",
+            400f - WordLookupSession.BOX_PAD_Y_DP * ctx.resources.displayMetrics.density,
+            view.shownBoxes[0].rect.top,
+        )
         assertEquals(listOf(true), settled)
     }
 
