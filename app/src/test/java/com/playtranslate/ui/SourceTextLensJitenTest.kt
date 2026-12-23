@@ -31,6 +31,7 @@ import com.playtranslate.model.Sense
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -51,6 +52,7 @@ import org.robolectric.shadows.ShadowToast
 import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.nio.file.Files
+import java.time.Duration
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -266,6 +268,55 @@ class SourceTextLensJitenTest {
         awaitUntil("source color callback") { stateChanges.isNotEmpty() }
         assertEquals(listOf("食べる" to listOf(JitenStatusKind.LEARNING)), stateChanges)
         assertTrue("review keeps the bottom lens up", lens.isShowing)
+    }
+
+    @Test
+    fun `a delayed Add status keeps a scrolled single-section lens at its offset`() {
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        transport.respond(200, resolvedBody())
+        transport.respondDelayed(200, lookupBody(0), gate) { entered.complete(Unit) }
+        startLens()
+        awaitUntil("delayed status load in flight") { entered.isCompleted }
+        awaitUntil("bottom controls rendered while status loads") {
+            jitenRow().jiten?.reviewable == true
+        }
+        val lens = showingLens()!!
+        lens.layoutRowsForTest(3000)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+        lens.scrollToForTest(320)
+        assertEquals("precondition: the single section is scrolled", 320, lens.scrollYForTest())
+
+        gate.complete(Unit)
+        awaitControls(addable = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+
+        assertEquals(
+            "a Jiten controls change must not jump a scrolled single-section lens to the top",
+            320,
+            lens.scrollYForTest(),
+        )
+    }
+
+    @Test
+    fun `release stops the shared Jiten account and deck observers`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startLens()
+        awaitControls(addable = true)
+        val controller = SourceTextLens::class.java.getDeclaredField("jiten")
+            .apply { isAccessible = true }.get(lens)
+        fun job(name: String): Job? = controller.javaClass.getDeclaredField(name)
+            .apply { isAccessible = true }.get(controller) as? Job
+        val accountJob = requireNotNull(job("accountObserverJob"))
+        val deckJob = requireNotNull(job("deckObserverJob"))
+        assertTrue("precondition: observers run while the lens lives", accountJob.isActive && deckJob.isActive)
+
+        lens.release()
+        idle()
+
+        assertFalse("account observer stopped on release", accountJob.isActive)
+        assertFalse("deck observer stopped on release", deckJob.isActive)
     }
 
     @Test

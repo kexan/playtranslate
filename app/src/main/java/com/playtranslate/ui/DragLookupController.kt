@@ -1426,6 +1426,7 @@ class DragLookupController(
         // (TranslationResultFragment owns those). Benign no-op otherwise.
         popup.dismiss()
         ocrLines = null
+        jiten.release()
         scope.cancel()
     }
 

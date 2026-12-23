@@ -75,9 +75,39 @@ internal class JitenLensController(
      *  session that produced the accepted operation. */
     var onJitenStateChanged:
         ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)? = null
+    /** The same event carrying the full Jiten identity, so a source-text
+     *  highlighter can update only the spans of that exact entry (an
+     *  alternative or same-surface homograph must not recolor another). */
+    var onJitenIdentityStateChanged:
+        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)? = null
+
+    private var accountObserverJob: Job? = null
+    private var deckObserverJob: Job? = null
+    private var released = false
 
     init {
         observeJitenChanges()
+    }
+
+    /** Stop the account/deck observers and pending status reads when the
+     *  presenter or lens owning this controller is released. Idempotent. */
+    fun release() {
+        if (released) return
+        released = true
+        accountObserverJob?.cancel()
+        deckObserverJob?.cancel()
+        accountObserverJob = null
+        deckObserverJob = null
+        jitenLoadJobs.values.toList().forEach { it.cancel() }
+        jitenLoadJobs.clear()
+        jitenStatuses.clear()
+        jitenFailedStatuses.clear()
+        jitenIdentityVersions.clear()
+        publishedJitenControls = emptyMap()
+        currentIdentities = null
+        onJitenControlsChanged = null
+        onJitenStateChanged = null
+        onJitenIdentityStateChanged = null
     }
 
     private data class JitenPrefState(
@@ -99,7 +129,8 @@ internal class JitenLensController(
     }
 
     private fun observeJitenChanges() {
-        scope.launch {
+        if (released) return
+        accountObserverJob = scope.launch {
             try {
                 jitenRepo.accountChanges.collect { generation ->
                     val previous = jitenObservedAccount
@@ -112,7 +143,7 @@ internal class JitenLensController(
                 Log.w(TAG, "Jiten account observer stopped: ${t.javaClass.simpleName}")
             }
         }
-        scope.launch {
+        deckObserverJob = scope.launch {
             try {
                 jitenRepo.deckChanges.collect { revision ->
                     val previous = jitenObservedDeck
@@ -353,13 +384,22 @@ internal class JitenLensController(
         rememberJitenStatus(identity, status)
         val snapshot = status?.snapshot
         if (snapshot != null) {
-            onJitenStateChanged?.invoke(
-                identity.surface,
+            emitJitenStateChanged(
+                identity,
                 jitenStatusKinds(snapshot.states, snapshot.tracked),
                 session,
             )
         }
         republishIfJitenChanged()
+    }
+
+    private fun emitJitenStateChanged(
+        identity: JitenWordIdentity,
+        kinds: List<JitenStatusKind>,
+        session: JitenSession,
+    ) {
+        onJitenStateChanged?.invoke(identity.surface, kinds, session)
+        onJitenIdentityStateChanged?.invoke(identity, kinds, session)
     }
 
     private fun showJitenToast(@StringRes res: Int) {
@@ -457,8 +497,8 @@ internal class JitenLensController(
                     val updated = refreshed?.getOrNull()
                     rememberJitenStatus(identity, updated)
                     updated?.snapshot?.let { snapshot ->
-                        onJitenStateChanged?.invoke(
-                            identity.surface,
+                        emitJitenStateChanged(
+                            identity,
                             jitenStatusKinds(snapshot.states, snapshot.tracked),
                             session,
                         )

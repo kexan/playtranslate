@@ -472,9 +472,11 @@ class MagnifierLens(
     /** Single-unit definitions body: one row, [section]'s. Its
      *  [LensSection.opens] draws the row's chevron and is false only when
      *  the caller has nothing to open into (no entry, so no [onOpenTap]).
+     *  [scroll] places the body's viewport, so a rebind for changed row
+     *  controls (Jiten's Add/review state) can keep a scrolled definition.
      *  Pass null to return to the zoom body. */
-    fun setDefinitions(section: LensSection?) {
-        lensView?.setDefinitions(section)
+    fun setDefinitions(section: LensSection?, scroll: LensScroll = LensScroll.Top) {
+        lensView?.setDefinitions(section, scroll)
         // Re-fit when an already-interactive lens gets new content.
         // Pre-release and dwell-preview binds aren't interactive, so they
         // stay at base height until makeInteractive runs the first fit.
@@ -2529,7 +2531,7 @@ class MagnifierLens(
             pillReadingView.maxWidth = readingAllot
         }
 
-        fun setDefinitions(section: LensSection?) {
+        fun setDefinitions(section: LensSection?, scroll: LensScroll = LensScroll.Top) {
             if (section == null) {
                 if (mode == Mode.ZOOM) return
                 mode = Mode.ZOOM
@@ -2541,7 +2543,7 @@ class MagnifierLens(
                 invalidate()
                 return
             }
-            bindRows(Bind(section, emptyList(), secondariesOnTop = false, loadMore = null), LensScroll.Top)
+            bindRows(Bind(section, emptyList(), secondariesOnTop = false, loadMore = null), scroll)
         }
 
         /** See [MagnifierLens.setSplitDefinitions]. */

@@ -260,7 +260,7 @@ internal class DefinitionWordTaps(
     fun release() {
         job?.cancel()
         job = null
-        lens.dismiss()
+        lens.release()
         current = null
         document?.onMark = null
         document = null

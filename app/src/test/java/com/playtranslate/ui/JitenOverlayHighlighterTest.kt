@@ -10,6 +10,7 @@ import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
@@ -953,5 +954,51 @@ class JitenOverlayHighlighterTest {
         )
         assertEquals("""{"words":[[3,0]]}""", transport.calls[1].body)
         assertEquals(mapOf(0..2 to JITEN_COLOR_DUE), result.colors)
+    }
+
+    @Test fun `same-surface spans keep distinct identities and ranges`() = runBlocking {
+        configureKey()
+        val entry = DictionaryEntry(
+            slug = "明日",
+            packId = 3,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(
+                Headword("明日", "あした"),
+                Headword("明日", "あす"),
+            ),
+            senses = emptyList(),
+        )
+        val highlighter = highlighter { word, _ ->
+            if (word == "明日") DictionaryResponse(listOf(entry)) else null
+        }
+        val spans = listOf(
+            tapSpan(0..1, "明日", "あした", surface = "明日"),
+            tapSpan(3..4, "明日", "あす", surface = "明日"),
+        )
+        transport.respond(
+            200,
+            resolvedBody(
+                resolvedRow(3, "明日", "あした", 0),
+                resolvedRow(3, "明日", "あす", 1),
+            ),
+        )
+        transport.respond(200, lookupBatchBody(listOf(0), listOf(1)))
+
+        val result = highlighter.highlightsForSpans(
+            SourceLangId.JA,
+            spans,
+            defaultColor = defaultAccent,
+        )
+
+        assertEquals(mapOf(0..1 to JITEN_COLOR_NEW, 3..4 to JITEN_COLOR_LEARNING), result.colors)
+        assertEquals(
+            mapOf(
+                JitenWordIdentity(3, "明日", "あした", "明日") to listOf(0..1),
+                JitenWordIdentity(3, "明日", "あす", "明日") to listOf(3..4),
+            ),
+            result.rangesByIdentity,
+        )
     }
 }

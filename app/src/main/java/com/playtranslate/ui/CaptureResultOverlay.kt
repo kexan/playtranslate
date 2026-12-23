@@ -1621,6 +1621,8 @@ class CaptureResultOverlay(
         recordPosture()
         heightAnimator?.cancel()
         dismissWordLens()
+        sourceLens?.release()
+        sourceLens = null
         popovers.release()
         sessionJob?.cancel()
         // Cancel the service-side one-shot job too (not just our collector), so

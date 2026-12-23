@@ -26,6 +26,7 @@ import com.playtranslate.deferredCompletionNeeded
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.TranslationResult
 import com.playtranslate.overlay.OverlayHost
@@ -270,6 +271,15 @@ class TranslationResultContent(
     private var jitenHighlightsJob: Job? = null
     private var jitenHighlightGeneration = 0
     private var jitenChangesJob: Job? = null
+    /** The identity each source span was classified under by the latest
+     *  highlight batch (or local classification for an early per-word
+     *  update), so a review/add recolors only its own identity's ranges. */
+    private var sourceRangesByIdentity: Map<JitenWordIdentity, List<IntRange>> = emptyMap()
+    private var sourceRangesLoaded = false
+    /** Monotonic per-word update sequence and the ranges painted by those
+     *  updates, so an older in-flight batch cannot overwrite them. */
+    private var jitenUpdateSeq = 0L
+    private val jitenRangeOverrides = HashMap<IntRange, Pair<Long, Int>>()
 
     /** The note a card of the sentence on show starts with
      *  ([sentenceCardNote]): the Ask section's answer, when one stands
@@ -337,8 +347,8 @@ class TranslationResultContent(
             prefs = prefs,
             jitenRepository = jitenRepository,
         )
-        sourceLens.onJitenStateChanged = { surface, kinds, session ->
-            onSourceJitenStateChanged(surface, kinds, session)
+        sourceLens.onJitenIdentityStateChanged = { identity, kinds, session ->
+            onSourceJitenStateChanged(identity, kinds, session)
         }
         lookupsRenderer = WordLookupsRenderer(
             wordRows, sourceLens,
@@ -671,17 +681,20 @@ class TranslationResultContent(
     }
 
     /** A review/add on the source lens refreshed the word's Jiten status:
-     *  repaint every current span of [surface] immediately, keeping the same
-     *  palette and eligibility/account checks as the batch highlighter. */
+     *  repaint only the current spans of that exact identity immediately,
+     *  keeping the same palette and eligibility/account checks as the batch
+     *  highlighter. An older in-flight batch cannot overwrite the update
+     *  (per-range versions merged when the batch publishes). */
     private fun onSourceJitenStateChanged(
-        surface: String,
+        identity: JitenWordIdentity,
         kinds: List<JitenStatusKind>,
         session: JitenSession,
     ) {
         if (!host.isAlive) return
         val sourceText = binder.displayedSourceText()
-        val ranges = currentSourceSpans.filter { it.token.surface == surface }.map { it.range }
-        if (ranges.isEmpty()) return
+        val spans = currentSourceSpans
+        if (spans.isEmpty()) return
+        if (sourceRangesLoaded && sourceRangesByIdentity[identity] == null) return
         host.scope.launch {
             val check = try {
                 jitenHighlighter.updateCheck(prefs.sourceLangId, session)
@@ -691,12 +704,32 @@ class TranslationResultContent(
                 JitenUpdateCheck.UNKNOWN
             }
             if (!host.isAlive || binder.displayedSourceText() != sourceText) return@launch
-            if (currentSourceSpans.filter { it.token.surface == surface }.map { it.range } != ranges) {
-                return@launch
-            }
+            if (currentSourceSpans !== spans) return@launch
             when (check) {
                 JitenUpdateCheck.ALLOWED -> {
+                    val ranges = sourceRangesByIdentity[identity]?.takeIf { sourceRangesLoaded }
+                        ?: run {
+                            val generation = jitenHighlightGeneration
+                            val mapped = jitenHighlighter.rangesByIdentityForSpans(
+                                prefs.sourceLangId, spans,
+                            )
+                            if (!host.isAlive || generation != jitenHighlightGeneration ||
+                                currentSourceSpans !== spans ||
+                                binder.displayedSourceText() != sourceText
+                            ) {
+                                return@launch
+                            }
+                            sourceRangesByIdentity = mapped
+                            sourceRangesLoaded = true
+                            mapped[identity]
+                        }
+                    if (ranges.isNullOrEmpty()) return@launch
+                    if (currentSourceSpans !== spans || binder.displayedSourceText() != sourceText) {
+                        return@launch
+                    }
                     val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
+                    val version = ++jitenUpdateSeq
+                    for (range in ranges) jitenRangeOverrides[range] = version to color
                     binder.updateJitenHighlights(ranges, color)
                 }
                 JitenUpdateCheck.INELIGIBLE -> binder.setJitenHighlights(emptyMap())
@@ -714,6 +747,9 @@ class TranslationResultContent(
         jitenHighlightsJob = null
         jitenHighlightGeneration++
         currentSourceSpans = emptyList()
+        sourceRangesByIdentity = emptyMap()
+        sourceRangesLoaded = false
+        jitenRangeOverrides.clear()
         binder.setJitenHighlights(emptyMap())
     }
 
@@ -732,9 +768,13 @@ class TranslationResultContent(
         val spans = currentSourceSpans
         val sourceText = binder.displayedSourceText()
         val generation = ++jitenHighlightGeneration
+        sourceRangesByIdentity = emptyMap()
+        sourceRangesLoaded = false
+        jitenRangeOverrides.clear()
         binder.setJitenHighlights(emptyMap())
         if (spans.isEmpty()) return
         if (!host.isAlive) return
+        val requestSeq = jitenUpdateSeq
         jitenHighlightsJob = host.scope.launch {
             val result = jitenHighlighter.highlightsForSpans(
                 prefs.sourceLangId,
@@ -747,7 +787,13 @@ class TranslationResultContent(
                 return@launch
             }
             if (result.isCurrent()) {
-                binder.setJitenHighlights(result.colors)
+                sourceRangesByIdentity = result.rangesByIdentity
+                sourceRangesLoaded = true
+                val colors = result.colors.toMutableMap()
+                for ((range, override) in jitenRangeOverrides) {
+                    if (override.first > requestSeq) colors[range] = override.second
+                }
+                binder.setJitenHighlights(colors)
             } else {
                 binder.setJitenHighlights(emptyMap())
             }
@@ -949,8 +995,11 @@ class TranslationResultContent(
         jitenHighlightsJob?.cancel()
         jitenHighlightsJob = null
         currentSourceSpans = emptyList()
+        sourceRangesByIdentity = emptyMap()
+        sourceRangesLoaded = false
+        jitenRangeOverrides.clear()
         binder.onSourceTextChanged = null
-        sourceLens.dismiss()
+        sourceLens.release()
         popovers.release()
         binder.release()
         wordRows.release()

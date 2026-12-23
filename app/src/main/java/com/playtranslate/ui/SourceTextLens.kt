@@ -11,7 +11,10 @@ import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.HeadwordDisplay
+import com.playtranslate.model.headwordDisplay
+import com.playtranslate.model.selectHeadword
 import com.playtranslate.overlay.OverlayHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -141,11 +144,22 @@ class SourceTextLens(
             jiten.onJitenStateChanged = value
         }
 
+    /** The same event carrying the exact Jiten identity of the reviewed/added
+     *  row, for surfaces that must recolor only spans of that identity. */
+    var onJitenIdentityStateChanged:
+        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
+        get() = jiten.onJitenIdentityStateChanged
+        set(value) {
+            jiten.onJitenIdentityStateChanged = value
+        }
+
     init {
         jiten.currentIdentities = currentIdentities@{
             if (lens == null) return@currentIdentities emptyList()
             val at = currentAt ?: return@currentIdentities emptyList()
-            (listOf(at.word) + at.secondaries()).mapNotNull { it.jitenIdentity() }
+            (listOf(at.word) + at.secondaries()).mapIndexedNotNull { i, unit ->
+                unit.jitenIdentity(if (i == 0) presentedToken else null)
+            }
         }
         jiten.onJitenControlsChanged = {
             val showing = lens
@@ -169,6 +183,10 @@ class SourceTextLens(
     private var loadJob: Job? = null
     /** The displayed source text the showing lens was resolved against. */
     private var presentedText: String? = null
+    /** The tapped token's identity inputs (surface/reading hint), kept so the
+     *  primary word's Jiten identity matches the source highlighter's token
+     *  identity rather than the resolved span reading. */
+    private var presentedToken: TokenSpan? = null
 
     val isShowing: Boolean get() = lens != null
 
@@ -193,25 +211,27 @@ class SourceTextLens(
                 if (text.displayed() != tappedText) return@launch
                 val rect = Rect()
                 if (!wordRectOnScreen(span.range, rect)) return@launch
-                present(span.range, rect, resolvedAt, fromController, tappedText)
+                present(span, rect, resolvedAt, fromController, tappedText)
             } catch (_: Exception) {
             }
         }
     }
 
     private fun present(
-        span: IntRange,
+        tapSpan: SourceWordLookup.TapSpan,
         rect: Rect,
         resolvedAt: SourceWordLookup.ResolvedAt,
         fromController: Boolean,
         tappedText: String,
     ) {
+        val span = tapSpan.range
         val resolved = resolvedAt.word
         dismiss()
         // After dismiss(): the previous lens's onDismiss clears these.
         currentAt = resolvedAt
         loadingMore = false
         presentedText = tappedText
+        presentedToken = tapSpan.token
         jiten.retryFailedStatuses()
         val lens = MagnifierLens(
             ctx, wm, displayId,
@@ -231,6 +251,7 @@ class SourceTextLens(
                 currentAt = null
                 loadingMore = false
                 presentedText = null
+                presentedToken = null
                 jiten.clearPublishedControls()
             }
             onDismissed?.invoke()
@@ -273,11 +294,25 @@ class SourceTextLens(
     private fun jitenIdentityFor(secondary: Int?): JitenWordIdentity? {
         val at = currentAt ?: return null
         val unit = if (secondary == null) at.word else at.secondaries().getOrNull(secondary)
-        return unit?.jitenIdentity()
+        return unit?.jitenIdentity(if (secondary == null) presentedToken else null)
     }
 
-    private fun SourceWordLookup.Resolved.jitenIdentity(): JitenWordIdentity? {
+    private fun SourceWordLookup.Resolved.jitenIdentity(token: TokenSpan?): JitenWordIdentity? {
         val e = entry ?: return null
+        if (token != null) {
+            val readingHint = token.reading?.ifBlank { null }
+            val display = e.headwordDisplay(
+                e.selectHeadword(token.surface, lookupForm, readingHint),
+                token.surface,
+            )
+            return jitenWordIdentity(
+                e,
+                display,
+                lookupForm = lookupForm,
+                readingHint = readingHint,
+                surface = token.surface,
+            )
+        }
         return jitenWordIdentity(
             e,
             HeadwordDisplay(written = word, reading = reading),
@@ -294,9 +329,10 @@ class SourceTextLens(
      *  Latin scripts; member words and then alternative entries below it
      *  on JA), each with its own drill-in, and the "Load more (n)" row
      *  last ([SourceWordLookup.loadMoreFor]). Otherwise the single body.
-     *  [scroll] places the split body's viewport ([LensScroll]): the first
-     *  show passes Top, a [loadMore] a Reveal of its first loaded section.
-     *  The single body takes no policy and binds at its top. */
+     *  [scroll] places the body's viewport ([LensScroll]): the first show
+     *  passes Top, a [loadMore] a Reveal of its first loaded section, and a
+     *  Jiten controls republish Keep. Both the split and single bodies honor
+     *  the policy. */
     private fun bindBody(lens: MagnifierLens, scroll: LensScroll) {
         val at = currentAt ?: return
         val resolved = at.word
@@ -311,9 +347,9 @@ class SourceTextLens(
         // Every section, the tapped unit's and a related one's, is built
         // here and nowhere else. Every one offers Anki, a unit with no entry
         // too: its card goes with no definition.
-        val primaryIdentity = resolved.jitenIdentity()
+        val primaryIdentity = resolved.jitenIdentity(presentedToken)
         val secondaries = at.secondaries()
-        val secondaryIdentities = secondaries.map { it.jitenIdentity() }
+        val secondaryIdentities = secondaries.map { it.jitenIdentity(null) }
         val primaryJiten = jiten.controlsFor(primaryIdentity)
         val secondaryJiten = secondaryIdentities.map { jiten.controlsFor(it) }
         val published = HashMap<JitenWordIdentity, JitenControls?>()
@@ -340,7 +376,7 @@ class SourceTextLens(
                 scroll,
             )
         } else {
-            lens.setDefinitions(primary)
+            lens.setDefinitions(primary, scroll)
         }
     }
 
@@ -388,6 +424,13 @@ class SourceTextLens(
      *  clears the highlight). No-op when none is up. */
     fun dismiss() {
         lens?.dismiss()
+    }
+
+    /** Release the owner's lens and its shared Jiten observers/loads when the
+     *  presenter or page holding this lens is torn down. Idempotent. */
+    fun release() {
+        dismiss()
+        jiten.release()
     }
 }
 
