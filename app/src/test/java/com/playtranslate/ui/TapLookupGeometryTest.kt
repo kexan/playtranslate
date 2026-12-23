@@ -53,18 +53,20 @@ class TapLookupGeometryTest {
         assertEquals(listOf("hello", "world"), boxes.map { it.surface })
     }
 
-    @Test fun `words that touch keep the gap between their strokes`() {
+    @Test fun `touching words meet at their shared boundary and keep their full extents`() {
         // Unspaced: 日本 (0..1) then 語 (2): 100..120 and 120..130.
         val line = horizontal("日本語")
         val boxes = TapLookupGeometry.wordBoxes(line, 0, listOf("日本", "語"), pad, gap)
 
-        assertEquals(119f, boxes[0].rect.right)
-        assertEquals(121f, boxes[1].rect.left)
+        assertEquals(120f, boxes[0].rect.right)
+        assertEquals(120f, boxes[1].rect.left)
         assertEquals("the outer edges keep the pad", 97f, boxes[0].rect.left)
         assertEquals(133f, boxes[1].rect.right)
+        assertTrue("the first box covers its whole token", boxes[0].rect.left <= 100f && boxes[0].rect.right >= 120f)
+        assertTrue("the second box covers its whole token", boxes[1].rect.left <= 120f && boxes[1].rect.right >= 130f)
     }
 
-    @Test fun `a line laid out right to left keeps its gaps by screen order`() {
+    @Test fun `a line laid out right to left boxes its touching words by screen order`() {
         // Token 0 on the right, token 1 on its left, touching.
         val line = OcrManager.OcrLine(
             text = "ab",
@@ -76,8 +78,9 @@ class TapLookupGeometryTest {
         )
         val boxes = TapLookupGeometry.wordBoxes(line, 0, listOf("a", "b"), pad, gap)
 
-        assertEquals(RectF(121f, -3f, 143f, 23f), boxes[0].rect)
-        assertEquals(RectF(97f, -3f, 119f, 23f), boxes[1].rect)
+        assertEquals(RectF(120f, -3f, 143f, 23f), boxes[0].rect)
+        assertEquals(RectF(97f, -3f, 120f, 23f), boxes[1].rect)
+        assertEquals("the boxes meet at the shared boundary", boxes[1].rect.right, boxes[0].rect.left)
     }
 
     @Test fun `without symbols the boxes divide the line by its characters`() {
@@ -104,6 +107,65 @@ class TapLookupGeometryTest {
         assertEquals(5f, boxes[1].rect.left - boxes[0].rect.right)
     }
 
+    @Test fun `spaced tokens keep the desired gap and full pad when there is room`() {
+        val line = horizontal("hello world")
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("hello", "world"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        assertEquals("full gap between the boxes", boxGap, boxes[1].rect.left - boxes[0].rect.right)
+        assertEquals("left pad", boxPad, 100f - boxes[0].rect.left)
+        assertEquals("right pad", boxPad, boxes[1].rect.right - 210f)
+        assertEquals("top pad", boxPadY, 50f - boxes[0].rect.top)
+        assertEquals("bottom pad", boxPadY, boxes[0].rect.bottom - 70f)
+    }
+
+    @Test fun `a token with less whitespace than the gap still encloses its full extent and does not overlap`() {
+        // 2 px of whitespace between the tokens, less than the 5 dp gap.
+        val line = OcrManager.OcrLine(
+            text = "ab",
+            bounds = Rect(0, 0, 22, 10),
+            symbols = listOf(
+                OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
+                OcrManager.SymbolBox("b", Rect(12, 0, 22, 10), 1),
+            ),
+        )
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("a", "b"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        assertEquals(RectF(-4f, -5f, 10f, 15f), boxes[0].rect)
+        assertEquals(RectF(12f, -5f, 26f, 15f), boxes[1].rect)
+        assertTrue("the box keeps the whole first token", boxes[0].rect.left <= 0f && boxes[0].rect.right >= 10f)
+        assertTrue("the box keeps the whole second token", boxes[1].rect.left <= 12f && boxes[1].rect.right >= 22f)
+        assertTrue("the boxes do not overlap", boxes[0].rect.right <= boxes[1].rect.left)
+        assertEquals("the boxes keep the whitespace that is actually there", 2f, boxes[1].rect.left - boxes[0].rect.right)
+    }
+
+    @Test fun `Definitions boxes on touching CJK tokens enclose each token without cropping`() {
+        val line = horizontal("日本語")
+        val tokens = listOf("日本", "語")
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, tokens,
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+        val placed = DragLookupController.placeTokensOnLine(line, tokens)
+
+        assertEquals(2, boxes.size)
+        for ((box, token) in boxes.zip(placed)) {
+            assertTrue("${box.surface} left", box.rect.left <= token.start)
+            assertTrue("${box.surface} right", box.rect.right >= token.end)
+            assertTrue("${box.surface} top", box.rect.top <= line.bounds.top)
+            assertTrue("${box.surface} bottom", box.rect.bottom >= line.bounds.bottom)
+        }
+        assertEquals(RectF(96f, 45f, 120f, 75f), boxes[0].rect)
+        assertEquals(RectF(120f, 45f, 134f, 75f), boxes[1].rect)
+        assertEquals("the boxes meet at the token boundary", 120f, boxes[0].rect.right)
+        assertEquals(120f, boxes[1].rect.left)
+    }
+
     @Test fun `Definitions boxes on a vertical column use the vertical pad along the flow and the horizontal pad across`() {
         val line = OcrManager.OcrLine(
             text = "日本語",
@@ -115,14 +177,23 @@ class TapLookupGeometryTest {
             ),
             orientation = TextOrientation.VERTICAL,
         )
+        val tokens = listOf("日本", "語")
         val boxes = TapLookupGeometry.wordBoxes(
-            line, 0, listOf("日本", "語"),
+            line, 0, tokens,
             padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
         )
+        val placed = DragLookupController.placeTokensOnLine(line, tokens)
 
-        assertEquals(RectF(196f, 95f, 224f, 137.5f), boxes[0].rect)
-        assertEquals(RectF(196f, 142.5f, 224f, 165f), boxes[1].rect)
-        assertEquals(5f, boxes[1].rect.top - boxes[0].rect.bottom)
+        for ((box, token) in boxes.zip(placed)) {
+            assertTrue("${box.surface} left", box.rect.left <= line.bounds.left)
+            assertTrue("${box.surface} right", box.rect.right >= line.bounds.right)
+            assertTrue("${box.surface} top", box.rect.top <= token.start)
+            assertTrue("${box.surface} bottom", box.rect.bottom >= token.end)
+        }
+        assertEquals(RectF(196f, 95f, 224f, 140f), boxes[0].rect)
+        assertEquals(RectF(196f, 140f, 224f, 165f), boxes[1].rect)
+        assertEquals("the boxes meet at the token boundary", 140f, boxes[0].rect.bottom)
+        assertEquals(140f, boxes[1].rect.top)
     }
 
     @Test fun `Definitions boxes on a slanted line keep their flow and cross pads in the deskewed frame`() {
@@ -133,19 +204,32 @@ class TapLookupGeometryTest {
             orientedWidth = 100f,
             orientedHeight = 20f,
         )
+        val tokens = listOf("a", "b")
         val boxes = TapLookupGeometry.wordBoxes(
-            line, 0, listOf("a", "b"),
+            line, 0, tokens,
             padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
         )
+        val placed = DragLookupController.placeTokensOnLine(line, tokens)
+        val cx = line.bounds.exactCenterX()
+        val cy = line.bounds.exactCenterY()
 
+        for ((box, token) in boxes.zip(placed)) {
+            assertTrue("${box.surface} left", box.rect.left <= cx + token.start)
+            assertTrue("${box.surface} right", box.rect.right >= cx + token.end)
+            assertTrue("${box.surface} top", box.rect.top <= cy - line.orientedHeight / 2f)
+            assertTrue("${box.surface} bottom", box.rect.bottom >= cy + line.orientedHeight / 2f)
+        }
         assertEquals(30f, boxes[0].angleDeg)
-        assertEquals(RectF(146f, 85f, 197.5f, 115f), boxes[0].rect)
-        assertEquals(RectF(202.5f, 85f, 254f, 115f), boxes[1].rect)
+        assertEquals(RectF(146f, 85f, 200f, 115f), boxes[0].rect)
+        assertEquals(RectF(200f, 85f, 254f, 115f), boxes[1].rect)
+        assertEquals("the boxes meet at the token boundary", 200f, boxes[0].rect.right)
+        assertEquals(200f, boxes[1].rect.left)
     }
 
-    @Test fun `a token narrower than the gap still gets a valid sliver box`() {
-        // A 1 px token squeezed between two touching tokens: the full 5 dp gap
-        // would invert its box, so it keeps a sliver at its centre instead.
+    @Test fun `a narrow token keeps its full width even when narrower than the gap`() {
+        // A 1 px token squeezed between two touching tokens: it keeps its
+        // whole extent rather than shrinking to a sliver or intruding into a
+        // neighbour.
         val line = OcrManager.OcrLine(
             text = "abc",
             bounds = Rect(0, 0, 30, 10),
@@ -160,7 +244,28 @@ class TapLookupGeometryTest {
             padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
         )
         assertTrue(boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
+        assertEquals(RectF(-4f, -5f, 10f, 15f), boxes[0].rect)
         assertEquals(RectF(10f, -5f, 11f, 15f), boxes[1].rect)
+        assertEquals(RectF(11f, -5f, 34f, 15f), boxes[2].rect)
+    }
+
+    @Test fun `a zero-width token still gets a sliver box`() {
+        val line = OcrManager.OcrLine(
+            text = "abc",
+            bounds = Rect(0, 0, 30, 10),
+            symbols = listOf(
+                OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
+                OcrManager.SymbolBox("b", Rect(10, 0, 10, 10), 1),
+                OcrManager.SymbolBox("c", Rect(10, 0, 30, 10), 2),
+            ),
+        )
+        val boxes = TapLookupGeometry.wordBoxes(
+            line, 0, listOf("a", "b", "c"),
+            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+        )
+
+        assertTrue(boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
+        assertEquals(RectF(9.5f, -5f, 10.5f, 15f), boxes[1].rect)
     }
 
     @Test fun `the Definitions box spacing constants are the agreed values`() {
@@ -180,8 +285,8 @@ class TapLookupGeometryTest {
         )
         val boxes = TapLookupGeometry.wordBoxes(line, 0, listOf("日本", "語"), pad, gap)
 
-        assertEquals(RectF(197f, 97f, 223f, 139f), boxes[0].rect)
-        assertEquals(RectF(197f, 141f, 223f, 163f), boxes[1].rect)
+        assertEquals(RectF(197f, 97f, 223f, 140f), boxes[0].rect)
+        assertEquals(RectF(197f, 140f, 223f, 163f), boxes[1].rect)
     }
 
     @Test fun `a slanted line's boxes sit in its deskewed frame, turned by its angle about its centre`() {
@@ -199,8 +304,8 @@ class TapLookupGeometryTest {
         assertEquals(30f, boxes[0].angleDeg)
         assertEquals(200f, boxes[0].pivotX)
         assertEquals(100f, boxes[0].pivotY)
-        assertEquals(RectF(147f, 87f, 199f, 113f), boxes[0].rect)
-        assertEquals(RectF(201f, 87f, 253f, 113f), boxes[1].rect)
+        assertEquals(RectF(147f, 87f, 200f, 113f), boxes[0].rect)
+        assertEquals(RectF(200f, 87f, 253f, 113f), boxes[1].rect)
 
         // A point on the baseline 25 px along from the centre lands in "b".
         val rad = Math.toRadians(30.0)

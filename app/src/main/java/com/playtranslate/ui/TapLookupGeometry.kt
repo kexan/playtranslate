@@ -83,11 +83,14 @@ internal object TapLookupGeometry {
      * order) that [DragLookupController.placeTokensOnLine] places. Across the
      * line a box spans the token's extent; along the other axis, the line's
      * own extent; both grow by padding, [padPx] on the horizontal/screen X
-     * axis and [padYPx] on the vertical/screen Y axis. Along the flow axis,
-     * a box never grows past the midpoint to its neighbour less half of
-     * [gapPx], so words that touch (unspaced scripts) keep [gapPx] between
-     * their strokes. Neighbours are taken in screen order, not token order,
-     * so a line laid out right to left keeps its gaps.
+     * axis and [padYPx] on the vertical/screen Y axis. A box always covers
+     * its token's full extent along both axes. Along the flow axis [gapPx]
+     * is the desired spacing between neighbours, kept when there is room
+     * and capped by the token extents when there is not, so words that
+     * touch (unspaced scripts) meet at their shared boundary rather than
+     * being cropped inside their token. Neighbours are taken in screen
+     * order, not token order, so a line laid out right to left keeps its
+     * gaps.
      */
     fun wordBoxes(
         line: OcrManager.OcrLine,
@@ -119,9 +122,14 @@ internal object TapLookupGeometry {
             order.getOrNull(rank + 1)?.let { next ->
                 to = minOf(to, (p.end + placed[next].start) / 2f - gapPx / 2f)
             }
+            // The gap is desired spacing, not permission to crop the word:
+            // never let a boundary land inside the token it belongs to.
+            // Touching tokens then meet at their shared boundary.
+            from = min(from, p.start)
+            to = max(to, p.end)
             if (to <= from) {
-                // A token narrower than the gap it must keep: a sliver at its
-                // centre, still drawable and hittable.
+                // A degenerate zero-width token: a sliver at its centre,
+                // still drawable and hittable.
                 val mid = (p.start + p.end) / 2f
                 from = mid - 0.5f
                 to = mid + 0.5f
