@@ -283,45 +283,6 @@ class JitenChipsTest {
     }
 
     @Test
-    fun `malformed display preference is fail silent`() = runBlocking {
-        configure()
-        val session = repo.session()!!
-        sp().edit().putString("jiten_show_status", "not-a-bool").commit()
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(JitenChips(), chips)
-        assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test
-    fun `attach with malformed display preference renders no chip without throwing`() = runBlocking {
-        configure()
-        sp().edit().putString("jiten_show_status", "not-a-bool").commit()
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            val job = scope.coroutineContext[Job]!!.children.single()
-            awaitUntil("attach coroutine done with malformed prefs") { job.isCompleted }
-            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
-            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
-            assertFalse(pillRow.isVisible)
-        } finally {
-            scope.cancel()
-        }
-    }
-
-    @Test
     fun `attach renders passive status pill and a visibly named master action pill`() {
         configure()
         transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))

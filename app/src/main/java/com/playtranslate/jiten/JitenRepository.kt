@@ -1,7 +1,6 @@
 package com.playtranslate.jiten
 
 import android.content.Context
-import androidx.annotation.VisibleForTesting
 import com.playtranslate.Prefs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -41,10 +40,7 @@ class JitenRepository(
     private val cache: JitenCache,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    /** Test seam: production uses a plain [Mutex]; tests may install an
-     *  observing wrapper to know when a transition lock attempt has begun. */
-    @VisibleForTesting
-    internal var stateLock: Mutex = Mutex()
+    private val stateLock = Mutex()
     private val generation = AtomicLong(0)
     private val deckRevision = AtomicLong(0)
     private val syncMutex = Mutex()

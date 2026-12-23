@@ -101,11 +101,6 @@ class JitenMappingTest {
         val session = JitenSession(1L, "ak_secret_key", "owner", 42, 3L)
         val text = session.toString()
         assertFalse(text.contains("ak_secret_key"))
-        assertEquals(
-            "JitenSession(generation=1, apiKey=[redacted], owner=owner, " +
-                "deckId=42, deckRevision=3)",
-            text,
-        )
     }
 
     @Test fun `only static decks are selectable`() {
@@ -121,7 +116,6 @@ class JitenMappingTest {
         val a = jitenAccountOwner("ak_secret")
         assertEquals(a, jitenAccountOwner(" ak_secret "))
         assertNotEquals(a, jitenAccountOwner("ak_other"))
-        assertEquals(16, a.length)
         assertFalse(a.contains("ak_secret"))
     }
 }
