@@ -280,17 +280,16 @@ internal class JitenOverlayHighlighter(
 
     /**
      * The same JitenReader palette for the in-app source text's tap spans:
-     * resolves each span's lookup identity through the local dictionary with
-     * the SAME token inputs the definitions boxes use (the token's surface,
-     * lookup form and tokenizer reading hint — never the resolved span
-     * reading), batches the repository reads, and returns colors keyed by the
-     * span's char range in the displayed text. When [defaultColor] is given
-     * (the theme's accent, matching the boxes' default outline) every
-     * tappable span starts at it: authoritative state colors override it, and
-     * neutral states, missing identities and failed state reads keep it
-     * while eligibility holds. With no [defaultColor], neutral states are
-     * omitted as before. Every guard and failure matches [highlights];
-     * cancellation propagates.
+     * resolves each span's lookup identity through the local dictionary from
+     * the tap span's lookup form and resolved span reading (the same identity
+     * [SourceWordLookup.resolveAt] gives the lens row), batches the repository
+     * reads, and returns colors keyed by the span's char range in the
+     * displayed text. When [defaultColor] is given (the theme's accent,
+     * matching the boxes' default outline) every tappable span starts at it:
+     * authoritative state colors override it, and neutral states, missing
+     * identities and failed state reads keep it while eligibility holds. With
+     * no [defaultColor], neutral states are omitted as before. Every guard
+     * and failure matches [highlights]; cancellation propagates.
      */
     suspend fun highlightsForSpans(
         sourceLangId: SourceLangId,
@@ -343,7 +342,7 @@ internal class JitenOverlayHighlighter(
         for (span in spans) {
             if (span.range.isEmpty() || span.range in claimedRanges) continue
             claimedRanges.add(span.range)
-            val reading = span.token.reading?.ifBlank { null }
+            val reading = span.reading.ifEmpty { null }
             val surface = span.token.surface
             val lookupForm = span.lookupForm
             val lookupKey = lookupForm to reading
@@ -360,8 +359,8 @@ internal class JitenOverlayHighlighter(
             } else {
                 val computed = entry?.let { e ->
                     val display = e.headwordDisplay(
-                        e.selectHeadword(surface, lookupForm, reading),
-                        surface,
+                        e.selectHeadword(lookupForm, lookupForm, reading),
+                        lookupForm,
                     )
                     jitenWordIdentity(e, display, lookupForm, reading, surface)
                 }

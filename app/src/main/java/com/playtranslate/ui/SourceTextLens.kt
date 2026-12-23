@@ -11,10 +11,7 @@ import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.jitenWordIdentity
-import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.HeadwordDisplay
-import com.playtranslate.model.headwordDisplay
-import com.playtranslate.model.selectHeadword
 import com.playtranslate.overlay.OverlayHost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -157,9 +154,7 @@ class SourceTextLens(
         jiten.currentIdentities = currentIdentities@{
             if (lens == null) return@currentIdentities emptyList()
             val at = currentAt ?: return@currentIdentities emptyList()
-            (listOf(at.word) + at.secondaries()).mapIndexedNotNull { i, unit ->
-                unit.jitenIdentity(if (i == 0) presentedToken else null)
-            }
+            (listOf(at.word) + at.secondaries()).mapNotNull { it.jitenIdentity() }
         }
         jiten.onJitenControlsChanged = {
             val showing = lens
@@ -183,10 +178,6 @@ class SourceTextLens(
     private var loadJob: Job? = null
     /** The displayed source text the showing lens was resolved against. */
     private var presentedText: String? = null
-    /** The tapped token's identity inputs (surface/reading hint), kept so the
-     *  primary word's Jiten identity matches the source highlighter's token
-     *  identity rather than the resolved span reading. */
-    private var presentedToken: TokenSpan? = null
 
     val isShowing: Boolean get() = lens != null
 
@@ -211,27 +202,25 @@ class SourceTextLens(
                 if (text.displayed() != tappedText) return@launch
                 val rect = Rect()
                 if (!wordRectOnScreen(span.range, rect)) return@launch
-                present(span, rect, resolvedAt, fromController, tappedText)
+                present(span.range, rect, resolvedAt, fromController, tappedText)
             } catch (_: Exception) {
             }
         }
     }
 
     private fun present(
-        tapSpan: SourceWordLookup.TapSpan,
+        span: IntRange,
         rect: Rect,
         resolvedAt: SourceWordLookup.ResolvedAt,
         fromController: Boolean,
         tappedText: String,
     ) {
-        val span = tapSpan.range
         val resolved = resolvedAt.word
         dismiss()
         // After dismiss(): the previous lens's onDismiss clears these.
         currentAt = resolvedAt
         loadingMore = false
         presentedText = tappedText
-        presentedToken = tapSpan.token
         jiten.retryFailedStatuses()
         val lens = MagnifierLens(
             ctx, wm, displayId,
@@ -251,7 +240,6 @@ class SourceTextLens(
                 currentAt = null
                 loadingMore = false
                 presentedText = null
-                presentedToken = null
                 jiten.clearPublishedControls()
             }
             onDismissed?.invoke()
@@ -294,25 +282,11 @@ class SourceTextLens(
     private fun jitenIdentityFor(secondary: Int?): JitenWordIdentity? {
         val at = currentAt ?: return null
         val unit = if (secondary == null) at.word else at.secondaries().getOrNull(secondary)
-        return unit?.jitenIdentity(if (secondary == null) presentedToken else null)
+        return unit?.jitenIdentity()
     }
 
-    private fun SourceWordLookup.Resolved.jitenIdentity(token: TokenSpan?): JitenWordIdentity? {
+    private fun SourceWordLookup.Resolved.jitenIdentity(): JitenWordIdentity? {
         val e = entry ?: return null
-        if (token != null) {
-            val readingHint = token.reading?.ifBlank { null }
-            val display = e.headwordDisplay(
-                e.selectHeadword(token.surface, lookupForm, readingHint),
-                token.surface,
-            )
-            return jitenWordIdentity(
-                e,
-                display,
-                lookupForm = lookupForm,
-                readingHint = readingHint,
-                surface = token.surface,
-            )
-        }
         return jitenWordIdentity(
             e,
             HeadwordDisplay(written = word, reading = reading),
@@ -347,9 +321,9 @@ class SourceTextLens(
         // Every section, the tapped unit's and a related one's, is built
         // here and nowhere else. Every one offers Anki, a unit with no entry
         // too: its card goes with no definition.
-        val primaryIdentity = resolved.jitenIdentity(presentedToken)
+        val primaryIdentity = resolved.jitenIdentity()
         val secondaries = at.secondaries()
-        val secondaryIdentities = secondaries.map { it.jitenIdentity(null) }
+        val secondaryIdentities = secondaries.map { it.jitenIdentity() }
         val primaryJiten = jiten.controlsFor(primaryIdentity)
         val secondaryJiten = secondaryIdentities.map { jiten.controlsFor(it) }
         val published = HashMap<JitenWordIdentity, JitenControls?>()

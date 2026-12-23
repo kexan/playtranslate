@@ -696,16 +696,13 @@ class TranslationResultContent(
         if (spans.isEmpty()) return
         if (sourceRangesLoaded && sourceRangesByIdentity[identity] == null) return
         host.scope.launch {
-            val check = try {
-                jitenHighlighter.updateCheck(prefs.sourceLangId, session)
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                JitenUpdateCheck.UNKNOWN
-            }
-            if (!host.isAlive || binder.displayedSourceText() != sourceText) return@launch
-            if (currentSourceSpans !== spans) return@launch
-            when (check) {
+            fun stillCurrent(): Boolean =
+                host.isAlive &&
+                    currentSourceSpans === spans &&
+                    binder.displayedSourceText() == sourceText
+            val initialCheck = sourceJitenUpdateCheck(session)
+            if (!stillCurrent()) return@launch
+            when (initialCheck) {
                 JitenUpdateCheck.ALLOWED -> {
                     val ranges = sourceRangesByIdentity[identity]?.takeIf { sourceRangesLoaded }
                         ?: run {
@@ -713,10 +710,7 @@ class TranslationResultContent(
                             val mapped = jitenHighlighter.rangesByIdentityForSpans(
                                 prefs.sourceLangId, spans,
                             )
-                            if (!host.isAlive || generation != jitenHighlightGeneration ||
-                                currentSourceSpans !== spans ||
-                                binder.displayedSourceText() != sourceText
-                            ) {
+                            if (!stillCurrent() || generation != jitenHighlightGeneration) {
                                 return@launch
                             }
                             sourceRangesByIdentity = mapped
@@ -724,19 +718,37 @@ class TranslationResultContent(
                             mapped[identity]
                         }
                     if (ranges.isNullOrEmpty()) return@launch
-                    if (currentSourceSpans !== spans || binder.displayedSourceText() != sourceText) {
-                        return@launch
+                    if (!stillCurrent()) return@launch
+                    // Revalidate after the classification suspension: an
+                    // account rotation or display toggle meanwhile must not
+                    // publish a stale color.
+                    val finalCheck = sourceJitenUpdateCheck(session)
+                    if (!stillCurrent()) return@launch
+                    when (finalCheck) {
+                        JitenUpdateCheck.ALLOWED -> {
+                            val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
+                            val version = ++jitenUpdateSeq
+                            for (range in ranges) jitenRangeOverrides[range] = version to color
+                            binder.updateJitenHighlights(ranges, color)
+                        }
+                        JitenUpdateCheck.INELIGIBLE -> binder.setJitenHighlights(emptyMap())
+                        JitenUpdateCheck.STALE_SESSION,
+                        JitenUpdateCheck.UNKNOWN -> Unit
                     }
-                    val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
-                    val version = ++jitenUpdateSeq
-                    for (range in ranges) jitenRangeOverrides[range] = version to color
-                    binder.updateJitenHighlights(ranges, color)
                 }
                 JitenUpdateCheck.INELIGIBLE -> binder.setJitenHighlights(emptyMap())
                 JitenUpdateCheck.STALE_SESSION,
                 JitenUpdateCheck.UNKNOWN -> Unit
             }
         }
+    }
+
+    private suspend fun sourceJitenUpdateCheck(session: JitenSession): JitenUpdateCheck = try {
+        jitenHighlighter.updateCheck(prefs.sourceLangId, session)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        JitenUpdateCheck.UNKNOWN
     }
 
     /** The displayed source text changed: cancel any status load belonging

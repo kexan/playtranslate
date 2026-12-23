@@ -912,7 +912,7 @@ class JitenOverlayHighlighterTest {
         assertTrue(text.isCurrent())
     }
 
-    @Test fun `span identity uses the token reading hint rather than the resolved span reading`() = runBlocking {
+    @Test fun `span identity uses the resolved span reading matching the lens row`() = runBlocking {
         configureKey()
         val entry = DictionaryEntry(
             slug = "食べる",
@@ -933,11 +933,12 @@ class JitenOverlayHighlighterTest {
         }
         val token = TokenSpan("食べた", "食べる", "たべた")
         // The resolved span reading (たべる) differs from the token's hint
-        // (たべた): lookup and identity must follow the token.
+        // (たべた): lookup and identity must follow the resolved span reading,
+        // which is the row the source lens shows and acts on.
         val span = SourceWordLookup.TapSpan(0..2, "食べる", "たべる", token)
         transport.respond(
             200,
-            resolvedBody(resolvedRow(3, "食べる", "たべた", 0)),
+            resolvedBody(resolvedRow(3, "食べる", "たべる", 0)),
         )
         transport.respond(200, lookupBatchBody(listOf(4)))
 
@@ -947,13 +948,17 @@ class JitenOverlayHighlighterTest {
             defaultColor = defaultAccent,
         )
 
-        assertEquals(listOf("食べる" to "たべた"), lookups)
+        assertEquals(listOf("食べる" to "たべる"), lookups)
         assertEquals(
-            """{"pairs":[{"word":"食べる","reading":"たべた"}]}""",
+            """{"pairs":[{"word":"食べる","reading":"たべる"}]}""",
             transport.calls[0].body,
         )
         assertEquals("""{"words":[[3,0]]}""", transport.calls[1].body)
         assertEquals(mapOf(0..2 to JITEN_COLOR_DUE), result.colors)
+        assertEquals(
+            mapOf(JitenWordIdentity(3, "食べる", "たべる", "食べた") to listOf(0..2)),
+            result.rangesByIdentity,
+        )
     }
 
     @Test fun `same-surface spans keep distinct identities and ranges`() = runBlocking {

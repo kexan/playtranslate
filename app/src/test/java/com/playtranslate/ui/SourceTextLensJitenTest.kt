@@ -299,6 +299,42 @@ class SourceTextLensJitenTest {
     }
 
     @Test
+    fun `primary action uses the row's resolved reading when the token reading differs`() {
+        lens.wordSpans = listOf(
+            SourceWordLookup.TapSpan(
+                range = 2..4,
+                lookupForm = "食べる",
+                reading = "たべる",
+                token = TokenSpan(surface = "食べる", lookupForm = "食べる", reading = "たべた"),
+            ),
+        )
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, "{}")
+        transport.respond(200, lookupBody(1))
+        startLens()
+        awaitControls(addable = true)
+
+        val resolveCall = transport.calls.first {
+            it.url.endsWith("/user/vocabulary/resolve-words")
+        }
+        val resolveBody = requireNotNull(resolveCall.body)
+        assertTrue(resolveBody, resolveBody.contains("\"reading\":\"たべる\""))
+        assertFalse("the tokenizer hint must not override the row identity", resolveBody.contains("たべた"))
+
+        showingLens()!!.tapRowForTest(jitenRow().id, goodAction())
+        awaitUntil("review success toast") {
+            ShadowToast.getTextOfLatestToast() == activity.getString(R.string.jiten_reviewed_good_toast)
+        }
+        val review = transport.calls.single { it.url.endsWith("/srs/review") }
+        val reviewBody = requireNotNull(review.body)
+        assertTrue(reviewBody, reviewBody.contains("\"wordId\":3"))
+        assertTrue(reviewBody, reviewBody.contains("\"readingIndex\":0"))
+        awaitUntil("source color callback") { stateChanges.isNotEmpty() }
+        assertEquals(listOf("食べる" to listOf(JitenStatusKind.LEARNING)), stateChanges)
+    }
+
+    @Test
     fun `release stops the shared Jiten account and deck observers`() {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
@@ -510,7 +546,7 @@ class SourceTextLensJitenTest {
             isCommon = false,
             tags = emptyList(),
             jlpt = emptyList(),
-            headwords = listOf(Headword("食べる", "たべる")),
+            headwords = listOf(Headword("食べる", "たべる"), Headword("食べる", "たべた")),
             senses = listOf(
                 Sense(listOf("to eat"), listOf("verb"), emptyList(), emptyList(), emptyList()),
             ),
