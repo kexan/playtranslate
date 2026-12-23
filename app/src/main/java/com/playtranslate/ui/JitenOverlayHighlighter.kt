@@ -5,6 +5,7 @@ import android.util.Log
 import com.playtranslate.OcrManager
 import com.playtranslate.Prefs
 import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.jitenStatusKinds
@@ -87,11 +88,36 @@ internal class JitenOverlayHighlighter(
 ) {
     private val appContext: Context = context.applicationContext ?: context
 
+    /** The account session of the latest resolved capture, for revalidating
+     *  later per-word updates against account rotation. */
+    @Volatile
+    private var activeSession: JitenSession? = null
+
+    @Volatile
+    private var activeSourceLang: SourceLangId? = null
+
     /** JA, a configured key and the status display toggle are all on. */
     suspend fun isEligible(sourceLangId: SourceLangId): Boolean {
         if (sourceLangId != SourceLangId.JA) return false
         return try {
             prefs.jitenApiKey.isNotBlank() && prefs.jitenShowStatus
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    /** Eligibility plus the latest capture's account session still current:
+     *  whether a later per-word highlight update may paint. */
+    suspend fun isCurrent(sourceLangId: SourceLangId): Boolean {
+        val activeLang = activeSourceLang
+        if (activeLang != null && activeLang != sourceLangId) return false
+        if (!isEligible(sourceLangId)) return false
+        return try {
+            val repo = repository ?: JitenRepository.get(appContext)
+            val session = activeSession ?: repo.session() ?: return false
+            repo.isAccountCurrent(session)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -179,6 +205,8 @@ internal class JitenOverlayHighlighter(
 
         val repo = repository ?: JitenRepository.get(appContext)
         val session = repo.session() ?: return JitenHighlightResult.EMPTY
+        activeSession = session
+        activeSourceLang = sourceLangId
         if (!isEligible(sourceLangId)) return JitenHighlightResult.EMPTY
         val resolved = repo.resolveStatuses(session, slotsByIdentity.keys.toList())
             .getOrNull() ?: return JitenHighlightResult.EMPTY

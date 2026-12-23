@@ -437,15 +437,19 @@ class JitenOverlayHighlighterTest {
         val result = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertEquals(mapOf((0 to 0) to JITEN_COLOR_NEW), result.colors)
         assertTrue(result.isCurrent())
+        assertTrue("update eligibility is current", highlighter.isCurrent(SourceLangId.JA))
 
         prefs.jitenShowStatus = false
         assertFalse("toggle off invalidates publication", result.isCurrent())
+        assertFalse("toggle off rejects updates", highlighter.isCurrent(SourceLangId.JA))
         prefs.jitenShowStatus = true
         assertTrue(result.isCurrent())
+        assertTrue(highlighter.isCurrent(SourceLangId.JA))
 
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_B").getOrThrow()
         assertFalse("account rotation invalidates publication", result.isCurrent())
+        assertFalse("account rotation rejects updates", highlighter.isCurrent(SourceLangId.JA))
     }
 
     @Test fun `account rotation while the status lookup is in flight returns no colors`() = runBlocking {

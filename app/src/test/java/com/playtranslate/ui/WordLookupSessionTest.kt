@@ -1073,6 +1073,7 @@ class WordLookupSessionTest {
 
     private fun highlightSession(
         jitenChanges: Flow<Unit>? = null,
+        jitenUpdateEligible: (suspend () -> Boolean)? = null,
         highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult,
     ): Pair<WordLookupSession, WordBoxesView> {
         val v = WordBoxesView(overlayThemedContext(ctx))
@@ -1092,6 +1093,7 @@ class WordLookupSessionTest {
             onBoxesSettled = { settled += it },
             jitenHighlights = highlightLoader,
             jitenChanges = jitenChanges,
+            jitenUpdateEligible = jitenUpdateEligible,
         )
         return s to v
     }
@@ -1348,6 +1350,161 @@ class WordLookupSessionTest {
                 mapOf((0 to 1) to JITEN_COLOR_DUE, (0 to 2) to JITEN_COLOR_NEW),
                 s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
             )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `late highlight update stays clear after toggle off invalidation and clears when ineligible`() {
+        var allowed = true
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val (s, v) = highlightSession(
+            jitenChanges = changes,
+            jitenUpdateEligible = { allowed },
+        ) { _, _ ->
+            colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial highlights applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
+
+            allowed = false
+            changes.tryEmit(Unit)
+            awaitHighlight("toggle off invalidation clears") {
+                v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty()
+            }
+
+            val epochBefore = s.field<Long>("highlightEpoch")
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            awaitHighlight("late update rejected while off") {
+                s.field<Long>("highlightEpoch") > epochBefore
+            }
+            assertTrue("late update does not repaint", v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+
+            allowed = true
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING))
+            awaitHighlight("an eligible update paints") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+            }
+            allowed = false
+            val epochBeforeClear = s.field<Long>("highlightEpoch")
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            awaitHighlight("an ineligible update clears shown colors") {
+                s.field<Long>("highlightEpoch") > epochBeforeClear &&
+                    v.field<Map<Int, Int>>("highlights").isEmpty()
+            }
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `old word update while replacement tokenization is pending does not stick to a new word slot`() {
+        val tokStarted = CompletableDeferred<Unit>()
+        val tokGate = CompletableDeferred<Unit>()
+        tokenizer = { text ->
+            if (text == "other words") {
+                tokStarted.complete(Unit)
+                withContext(NonCancellable) { tokGate.await() }
+            }
+            text.split(' ').filter { it.isNotEmpty() }.map { TokenSpan(it, it) }
+        }
+        var loads = 0
+        val (s, v) = highlightSession { _, _ ->
+            if (++loads == 1) {
+                colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+            } else {
+                colors((0 to 0) to JITEN_COLOR_NEW, (0 to 1) to JITEN_COLOR_NEW)
+            }
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("first highlights applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
+
+            val other = line("other words", 300, (0 until 11).map { 100 + it * 20 })
+            s.load(listOf(other), null, 0L)
+            awaitHighlight("replacement tokenization starts") { tokStarted.isCompleted }
+            assertTrue("boxes are still the old ones", s.pending)
+
+            // A stale callback for the old word must be rejected while the
+            // replacement tokenization is pending: its slot will belong to
+            // another word.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            repeat(5) { idle(); Thread.sleep(5) }
+            assertTrue(
+                "no old-word highlight state recorded during pending",
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty(),
+            )
+
+            tokGate.complete(Unit)
+            settleSession(s)
+            awaitHighlight("new word's batch colors apply") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_NEW)
+            }
+            assertEquals(2, loads)
+
+            // A late callback for a word no longer boxed cannot match a new
+            // box at the same slot either.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals(
+                mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_NEW),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `invalidation while tokenization is pending still accepts the fresh batch after it`() {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val tokStarted = CompletableDeferred<Unit>()
+        val tokGate = CompletableDeferred<Unit>()
+        tokenizer = { text ->
+            if (text == "other words") {
+                tokStarted.complete(Unit)
+                withContext(NonCancellable) { tokGate.await() }
+            }
+            text.split(' ').filter { it.isNotEmpty() }.map { TokenSpan(it, it) }
+        }
+        val loaderStarted = CompletableDeferred<Unit>()
+        val (s, v) = highlightSession(jitenChanges = changes) { _, _ ->
+            loaderStarted.complete(Unit)
+            colors((0 to 0) to JITEN_COLOR_NEW)
+        }
+        try {
+            val other = line("other words", 300, (0 until 11).map { 100 + it * 20 })
+            s.load(listOf(other), null, 0L)
+            awaitHighlight("tokenization starts") { tokStarted.isCompleted }
+            assertTrue(s.pending)
+
+            val epoch0 = s.field<Long>("highlightEpoch")
+            changes.tryEmit(Unit)
+            awaitHighlight("first invalidation observed while pending") {
+                s.field<Long>("highlightEpoch") > epoch0
+            }
+            val epoch1 = s.field<Long>("highlightEpoch")
+            changes.tryEmit(Unit)
+            awaitHighlight("second invalidation observed while pending") {
+                s.field<Long>("highlightEpoch") > epoch1
+            }
+            assertTrue("still tokenizing after the toggles", s.pending)
+
+            tokGate.complete(Unit)
+            settleSession(s)
+            awaitHighlight("batch loader starts after tokenization") { loaderStarted.isCompleted }
+            awaitHighlight("fresh batch colors apply") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
         } finally {
             s.release()
         }

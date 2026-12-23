@@ -127,6 +127,7 @@ internal class ReviewWordBoxes(
             onBoxesSettled = { if (session === s) onSettled(s) },
             jitenHighlights = { lines, tokens -> jitenHighlighter.highlights(src, lines, tokens) },
             jitenChanges = jitenHighlighter.changes(src),
+            jitenUpdateEligible = { jitenHighlighter.isCurrent(src) },
         )
         session = s
         return s
