@@ -504,13 +504,26 @@ class JitenRepository(
                     cache.putStates(session.owner, key, live)
                     latestStateReadSeq[key] = liveSeq
                 }
-                val allowed = jitenStatusAction(live)
-                if (allowed != action) {
+                // A newer read may have published a different state while this
+                // lookup was in flight. Validate eligibility against that newer
+                // cached state rather than authorizing a write from the older
+                // lookup; with the same cached state the action still proceeds.
+                val effectiveStates = if (published) live else cache.states(session.owner, key)
+                if (effectiveStates == null) {
                     earlyUpdate = JitenStatusUpdate(
                         applied = false,
-                        states = if (published) live else cache.states(session.owner, key),
+                        states = null,
                         tracked = tracked(),
                     )
+                } else {
+                    val allowed = jitenStatusAction(effectiveStates)
+                    if (allowed != action) {
+                        earlyUpdate = JitenStatusUpdate(
+                            applied = false,
+                            states = effectiveStates,
+                            tracked = tracked(),
+                        )
+                    }
                 }
             }
         }

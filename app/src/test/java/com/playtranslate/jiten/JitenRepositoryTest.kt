@@ -1231,6 +1231,39 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `setStatusAction refuses delayed live state when newer read cached terminal state`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val key = JitenKey(4, 0)
+        val liveBase = CompletableDeferred<Unit>()
+        val liveGate = SignalingGate(liveBase)
+        transport.respondDelayed(200, lookupBody(0), liveGate)
+        transport.respond(200, lookupBody(6))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(5))
+
+        val actionJob = async(Dispatchers.Default) {
+            repo.setStatusAction(session, key, JitenStatusAction.MASTER)
+        }
+        withTimeout(5_000) { liveGate.awaited.await() }
+
+        val newer = repo.status(session, key)!!
+        assertEquals(
+            JitenStatusSnapshot(listOf(6), tracked = false, authoritative = true),
+            newer,
+        )
+        assertEquals(listOf(6), cache.states(session.owner, key))
+
+        liveBase.complete(Unit)
+        val update = withTimeout(5_000) { actionJob.await() }.getOrThrow()
+        assertFalse(update.applied)
+        assertEquals(listOf(6), update.states)
+        assertEquals(listOf(6), cache.states(session.owner, key))
+        assertFalse(transport.calls.any { it.url.endsWith("/srs/set-vocabulary-state") })
+    }
+
+    @Test
     fun `in-flight pre-review batch lookup cannot overwrite review refresh`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()
