@@ -2,6 +2,8 @@ package com.playtranslate.ui
 
 import android.app.Activity
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
 import android.os.Bundle
 import android.os.Looper
 import android.text.Spanned
@@ -198,6 +200,33 @@ class TranslationSectionBinderJitenColorTest {
     }
 
     @Test
+    fun `furigana span draws base and ruby in the Jiten color when covered`() {
+        prefs.showFuriganaInline = true
+        binder.bindSource(TextSegments.ofText(TEXT))
+        idle()
+        binder.setJitenHighlights(mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_DUE))
+        val spanned = binder.tvOriginal.text as Spanned
+        val cat = spanned.getSpans(0, spanned.length, FuriganaSpan::class.java)
+            .single { spanned.getSpanStart(it) == 0 && spanned.getSpanEnd(it) == 1 }
+
+        val recorder = TextCanvas()
+        val paint = Paint().apply {
+            color = 0xFF000000.toInt()
+            textSize = 40f
+        }
+        cat.draw(recorder, spanned, 0, 1, 0f, 0, 40, 60, paint)
+
+        val base = recorder.texts.singleOrNull { it.text == "猫" }
+        assertTrue("base draw recorded (${recorder.texts})", base != null)
+        assertEquals("base glyph uses the Jiten color", JITEN_COLOR_NEW, base!!.color)
+        assertEquals("base size is preserved", 40f, base.size, 0.01f)
+        val ruby = recorder.texts.singleOrNull { it.text == "ねこ" }
+        assertTrue("ruby draw recorded (${recorder.texts})", ruby != null)
+        assertEquals("ruby follows the base's Jiten color", JITEN_COLOR_NEW, ruby!!.color)
+        assertEquals("ruby stays half size", 20f, ruby.size, 0.01f)
+    }
+
+    @Test
     fun `binding new source clears Jiten colors while a same-text bind keeps them`() {
         prefs.showFuriganaInline = false
         binder.bindSource(TextSegments.ofText(TEXT))
@@ -228,6 +257,26 @@ class TranslationSectionBinderJitenColorTest {
             (text.getSpanStart(span)..(text.getSpanEnd(span) - 1)) to span.foregroundColor
         }
         assertEquals(message, expected, actual)
+    }
+
+    private data class DrawnText(val text: String, val color: Int, val size: Float)
+
+    private class TextCanvas : Canvas() {
+        val texts = mutableListOf<DrawnText>()
+
+        override fun drawText(
+            text: CharSequence, start: Int, end: Int, x: Float, y: Float, paint: Paint,
+        ) {
+            texts += DrawnText(
+                text.subSequence(start, end).toString(),
+                paint.color,
+                paint.textSize,
+            )
+        }
+
+        override fun drawText(text: String, x: Float, y: Float, paint: Paint) {
+            texts += DrawnText(text, paint.color, paint.textSize)
+        }
     }
 
     private companion object {

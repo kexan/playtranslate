@@ -224,6 +224,11 @@ class TranslationSectionBinder(
      *  scroll just reflows). */
     var onSourceTextHeightChanged: (() -> Unit)? = null
 
+    /** Invoked when [bindSource] installs a different displayed source text
+     *  (not a same-text no-op), after the new text is bound. Lets a host
+     *  invalidate decorations keyed to the old source. */
+    var onSourceTextChanged: (() -> Unit)? = null
+
     /** Invoked when the user taps the source OCR-attribution row (text or gear).
      *  Each surface opens its own OCR picker. Null → the row is inert. */
     var onChooseOcr: (() -> Unit)? = null
@@ -336,6 +341,7 @@ class TranslationSectionBinder(
         jitenColors = emptyMap()
         setSourceSegments(segments)  // plain text (drops any old spans)
         applyFurigana()              // repaints ruby (async) + re-attaches decorations
+        onSourceTextChanged?.invoke()
     }
 
     private fun setSourceSegments(segments: List<com.playtranslate.model.TextSegment>) {

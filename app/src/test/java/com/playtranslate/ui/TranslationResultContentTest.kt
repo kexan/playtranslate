@@ -1525,57 +1525,91 @@ class TranslationResultContentTest {
         }
     }
 
-    // ── Jiten source-text highlighting ──────────────────────────────────
+    private class JitenPage(
+        val prefs: Prefs,
+        val transport: RecordingTransport,
+        val repo: JitenRepository,
+        val dir: File,
+    ) {
+        fun dispose() {
+            SourceLanguageEngines.release(SourceLangId.JA)
+            dir.deleteRecursively()
+        }
+    }
 
-    @Test
-    fun `Jiten status colors follow source tap spans and clear when spans clear or status display turns off`() {
+    private fun jitenEntry(packId: Long, word: String, reading: String) = DictionaryEntry(
+        slug = word, packId = packId, isCommon = false, tags = emptyList(),
+        jlpt = emptyList(), headwords = listOf(Headword(word, reading)), senses = emptyList(),
+    )
+
+    private fun jitenEntries() = mapOf(
+        "猫" to jitenEntry(10, "猫", "ねこ"),
+        "食べる" to jitenEntry(3, "食べる", "たべる"),
+        "犬" to jitenEntry(11, "犬", "いぬ"),
+        "走る" to jitenEntry(4, "走る", "はしる"),
+    )
+
+    private fun resolvedJitenRow(wordId: Int, word: String, reading: String) =
+        """{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":0}"""
+
+    private fun resolvedJitenBody(vararg rows: String) =
+        """{"resolved":[${rows.joinToString(",")}]}"""
+
+    private fun jitenStatesBody(vararg states: List<Int>) =
+        """{"result":[${states.joinToString(",") { "[${it.joinToString(",")}]" }}]}"""
+
+    private fun jitenAnalyzed(text: String, vararg tokens: TokenSpan) =
+        WordLookupsState.Analyzed(
+            tokenSpans = tokens.toList(),
+            annotation = SentenceAnnotation(text, SourceLangId.JA, 0, emptyList()),
+            phrases = emptyList(),
+        )
+
+    private fun openJitenPage(entries: Map<String, DictionaryEntry> = jitenEntries()): JitenPage {
         val prefs = Prefs(activity, TestSecretCodec())
         assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
         prefs.jitenShowStatus = true
         val dir = Files.createTempDirectory("content-jiten").toFile()
         val transport = RecordingTransport()
         val repo = JitenRepository(prefs, JitenClient(transport), JitenCache(File(dir, "cache.json")))
-        val entries = mapOf(
-            "猫" to DictionaryEntry(
-                slug = "猫", packId = 10, isCommon = false, tags = emptyList(),
-                jlpt = emptyList(), headwords = listOf(Headword("猫", "ねこ")), senses = emptyList(),
-            ),
-            "食べる" to DictionaryEntry(
-                slug = "食べる", packId = 3, isCommon = false, tags = emptyList(),
-                jlpt = emptyList(), headwords = listOf(Headword("食べる", "たべる")), senses = emptyList(),
-            ),
-        )
         SourceLanguageEngines.release(SourceLangId.JA)
         engines[SourceLangId.JA] = JitenFakeEngine { word, _ ->
             entries[word]?.let { DictionaryResponse(listOf(it)) }
         }
+        content.release()
+        root = LayoutInflater.from(activity).inflate(R.layout.fragment_translation_result, null)
+        activity.setContentView(root)
+        host = FakeHost(activity, scope)
+        content = TranslationResultContent(
+            root, activity, prefs, vm, host,
+            keyboardShown = { keyboard },
+            jitenRepository = repo,
+        )
+        return JitenPage(prefs, transport, repo, dir)
+    }
+
+    // ── Jiten source-text highlighting ──────────────────────────────────
+
+    @Test
+    fun `Jiten status colors follow source tap spans and clear when spans clear or status display turns off`() {
+        val page = openJitenPage()
         try {
-            content.release()
-            root = LayoutInflater.from(activity).inflate(R.layout.fragment_translation_result, null)
-            activity.setContentView(root)
-            host = FakeHost(activity, scope)
-            content = TranslationResultContent(
-                root, activity, prefs, vm, host,
-                keyboardShown = { keyboard },
-                jitenRepository = repo,
-            )
             val text = "猫が食べる。"
             content.render(ResultState.Ready(result(text, "The cat eats.")))
             idle()
-            val analyzed = WordLookupsState.Analyzed(
-                tokenSpans = listOf(
-                    TokenSpan("猫", "猫", "ねこ"),
-                    TokenSpan("食べる", "食べる", "たべる"),
-                ),
-                annotation = SentenceAnnotation(text, SourceLangId.JA, 0, emptyList()),
-                phrases = emptyList(),
+            val analyzed = jitenAnalyzed(
+                text,
+                TokenSpan("猫", "猫", "ねこ"),
+                TokenSpan("食べる", "食べる", "たべる"),
             )
-            transport.respond(
+            page.transport.respond(
                 200,
-                """{"resolved":[{"word":"猫","reading":"ねこ","wordId":10,"readingIndex":0},""" +
-                    """{"word":"食べる","reading":"たべる","wordId":3,"readingIndex":0}]}""",
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
             )
-            transport.respond(200, """{"result":[[0],[4]]}""")
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
             content.renderWordLookups(analyzed)
 
             waitUntil("precondition: Jiten colors land on the source words") {
@@ -1583,7 +1617,7 @@ class TranslationResultContentTest {
             }
             assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
             assertEquals(JITEN_COLOR_DUE, jitenColorAt(2))
-            assertEquals("one resolve + one state batch", 2, transport.calls.size)
+            assertEquals("one resolve + one state batch", 2, page.transport.calls.size)
 
             // Clearing the tap spans clears the colors immediately.
             content.renderWordLookups(WordLookupsState.Idle)
@@ -1592,20 +1626,121 @@ class TranslationResultContentTest {
             assertNull(jitenColorAt(2))
 
             // Spans return: colors repaint (resolution cached, only states re-read).
-            transport.respond(200, """{"result":[[0],[4]]}""")
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
             content.renderWordLookups(analyzed)
             waitUntil("Jiten colors repaint when spans return") {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
             }
 
             // Status display off recomputes/clears the current highlights.
-            prefs.jitenShowStatus = false
+            page.prefs.jitenShowStatus = false
             waitUntil("status display off clears Jiten colors") {
                 jitenColorAt(0) == null && jitenColorAt(2) == null
             }
         } finally {
-            SourceLanguageEngines.release(SourceLangId.JA)
-            dir.deleteRecursively()
+            page.dispose()
+        }
+    }
+
+    @Test
+    fun `a source change cancels an in-flight Jiten load so its colors never paint the new text`() {
+        val page = openJitenPage()
+        try {
+            val textA = "猫が食べる。"
+            content.render(ResultState.Ready(result(textA, "The cat eats.")))
+            idle()
+            val analyzedA = jitenAnalyzed(
+                textA,
+                TokenSpan("猫", "猫", "ねこ"),
+                TokenSpan("食べる", "食べる", "たべる"),
+            )
+            val gate = CompletableDeferred<Unit>()
+            val entered = CompletableDeferred<Unit>()
+            page.transport.respondDelayed(
+                200,
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
+                gate,
+            ) { entered.complete(Unit) }
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            content.renderWordLookups(analyzedA)
+            waitUntil("precondition: A's Jiten lookup is in flight") { entered.isCompleted }
+            assertEquals("precondition: A has not painted yet", 1, page.transport.calls.size)
+            assertNull(jitenColorAt(0))
+
+            val textB = "犬が走る。"
+            content.render(ResultState.Ready(result(textB, "The dog runs.")))
+            idle()
+            assertEquals(textB, content.displayedOriginalText())
+            assertNull("new source starts without colors", jitenColorAt(0))
+
+            gate.complete(Unit)
+            // Let any un-cancelled continuation make its state call; none may.
+            val deadline = System.currentTimeMillis() + 400
+            while (System.currentTimeMillis() < deadline) {
+                idle()
+                Thread.sleep(5)
+            }
+            assertNull("A's colors never paint B", jitenColorAt(0))
+            assertNull(jitenColorAt(2))
+            assertEquals("A's state read never ran", 1, page.transport.calls.size)
+        } finally {
+            page.dispose()
+        }
+    }
+
+    @Test
+    fun `an account key switch clears old Jiten colors while the replacement lookup runs`() {
+        val page = openJitenPage()
+        try {
+            val text = "猫が食べる。"
+            content.render(ResultState.Ready(result(text, "The cat eats.")))
+            idle()
+            val analyzed = jitenAnalyzed(
+                text,
+                TokenSpan("猫", "猫", "ねこ"),
+                TokenSpan("食べる", "食べる", "たべる"),
+            )
+            page.transport.respond(
+                200,
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
+            )
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            content.renderWordLookups(analyzed)
+            waitUntil("precondition: A's colors are on show") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
+            }
+            assertEquals(2, page.transport.calls.size)
+
+            val gate = CompletableDeferred<Unit>()
+            val entered = CompletableDeferred<Unit>()
+            page.transport.respondDelayed(
+                200,
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
+                gate,
+            ) { entered.complete(Unit) }
+            page.transport.respond(200, jitenStatesBody(listOf(1), listOf(1)))
+            assertTrue(page.prefs.replaceJitenAccount("ak_B", 9, "Mining"))
+
+            waitUntil("precondition: B's replacement lookup started") { entered.isCompleted }
+            // B's resolution is still held; A's colors must already be gone.
+            assertNull("old Jiten colors cleared before B resolves", jitenColorAt(0))
+            assertNull(jitenColorAt(2))
+            gate.complete(Unit)
+            waitUntil("B's colors paint when its lookup lands") {
+                jitenColorAt(0) == JITEN_COLOR_LEARNING &&
+                    jitenColorAt(2) == JITEN_COLOR_LEARNING
+            }
+        } finally {
+            page.dispose()
         }
     }
 

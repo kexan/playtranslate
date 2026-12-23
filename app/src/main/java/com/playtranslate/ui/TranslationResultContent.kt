@@ -340,6 +340,7 @@ class TranslationResultContent(
             awaitEnterSettled = { host.awaitEnterSettled() },
             onSpansChanged = { spans -> onSourceSpansChanged(spans) },
         )
+        binder.onSourceTextChanged = { invalidateJitenSourceHighlights() }
         jitenChangesJob = host.scope.launch {
             jitenHighlighter.changes(prefs.sourceLangId).collect {
                 if (host.isAlive) requestJitenSourceHighlights()
@@ -661,26 +662,42 @@ class TranslationResultContent(
         requestJitenSourceHighlights()
     }
 
+    /** The displayed source text changed: cancel any status load belonging
+     *  to the old text and drop its spans/colors so a late result can never
+     *  paint old offsets over the new sentence. */
+    private fun invalidateJitenSourceHighlights() {
+        jitenHighlightsJob?.cancel()
+        jitenHighlightsJob = null
+        jitenHighlightGeneration++
+        currentSourceSpans = emptyList()
+        binder.setJitenHighlights(emptyMap())
+    }
+
     /**
      * Recompute the source text's Jiten colors for [currentSourceSpans],
-     * cancelling any earlier load. Empty spans clear immediately. A load is
-     * published only while it is still the latest request, the host is
-     * alive, and the highlighter confirms the account/eligibility are still
-     * current; otherwise the colors are cleared rather than painted stale.
+     * cancelling any earlier load and clearing whatever it painted. Empty
+     * spans leave the colors cleared. A load is published only while it is
+     * still the latest request for the exact same spans and displayed source
+     * text, the host is alive, and the highlighter confirms the
+     * account/eligibility are still current; otherwise the colors stay
+     * cleared rather than painted stale.
      */
     private fun requestJitenSourceHighlights() {
         jitenHighlightsJob?.cancel()
         jitenHighlightsJob = null
         val spans = currentSourceSpans
+        val sourceText = binder.displayedSourceText()
         val generation = ++jitenHighlightGeneration
-        if (spans.isEmpty()) {
-            binder.setJitenHighlights(emptyMap())
-            return
-        }
+        binder.setJitenHighlights(emptyMap())
+        if (spans.isEmpty()) return
         if (!host.isAlive) return
         jitenHighlightsJob = host.scope.launch {
             val result = jitenHighlighter.highlightsForSpans(prefs.sourceLangId, spans)
-            if (!host.isAlive || generation != jitenHighlightGeneration) return@launch
+            if (!host.isAlive || generation != jitenHighlightGeneration ||
+                spans !== currentSourceSpans || binder.displayedSourceText() != sourceText
+            ) {
+                return@launch
+            }
             if (result.isCurrent()) {
                 binder.setJitenHighlights(result.colors)
             } else {
@@ -884,6 +901,7 @@ class TranslationResultContent(
         jitenHighlightsJob?.cancel()
         jitenHighlightsJob = null
         currentSourceSpans = emptyList()
+        binder.onSourceTextChanged = null
         sourceLens.dismiss()
         popovers.release()
         binder.release()

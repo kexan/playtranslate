@@ -4,6 +4,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.text.Spanned
 import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import android.text.style.ReplacementSpan
 
 /**
@@ -54,10 +55,24 @@ class FuriganaSpan(
         canvas: Canvas, text: CharSequence, start: Int, end: Int,
         x: Float, top: Int, y: Int, bottom: Int, paint: Paint
     ) {
-        val furiganaSize = paint.textSize * FURIGANA_SCALE
-        val furiganaPaint = Paint(paint).apply { textSize = furiganaSize }
+        val spanned = text as? Spanned
+        // A ReplacementSpan owns its glyphs, so the framework's
+        // ForegroundColorSpan styling (e.g. Jiten word-state colors) would
+        // not otherwise reach the base glyphs. Read the covering foreground
+        // span and paint base + ruby with it, leaving size and pitch intact.
+        val foreground = spanned
+            ?.getSpans(start, end, ForegroundColorSpan::class.java)
+            ?.lastOrNull()
+            ?.foregroundColor
+        val basePaint = if (foreground != null) {
+            copiedPaint(paint, color = foreground)
+        } else {
+            paint
+        }
+        val furiganaSize = basePaint.textSize * FURIGANA_SCALE
+        val furiganaPaint = copiedPaint(basePaint, textSize = furiganaSize)
 
-        val baseWidth = paint.measureText(text, start, end)
+        val baseWidth = basePaint.measureText(text, start, end)
         val readingWidth = furiganaPaint.measureText(reading)
         val spanWidth = maxOf(baseWidth, readingWidth)
 
@@ -66,7 +81,7 @@ class FuriganaSpan(
         // highlight would vanish behind furigana-bearing kanji. Read that span
         // off the text and fill it ourselves, matching the plain-run path's
         // top..bottom extent so the band stays continuous with the kana tails.
-        (text as? Spanned)
+        spanned
             ?.getSpans(start, end, BackgroundColorSpan::class.java)
             ?.firstOrNull()
             ?.let { hl ->
@@ -76,16 +91,28 @@ class FuriganaSpan(
 
         // Center base text within span
         val baseX = x + (spanWidth - baseWidth) / 2f
-        canvas.drawText(text, start, end, baseX, y.toFloat(), paint)
+        canvas.drawText(text, start, end, baseX, y.toFloat(), basePaint)
 
         // Center reading above base text
         val readingX = x + (spanWidth - readingWidth) / 2f
         val gap = furiganaSize * FURIGANA_GAP
-        val furiganaY = y.toFloat() + paint.fontMetrics.ascent - gap - furiganaPaint.fontMetrics.descent
+        val furiganaY = y.toFloat() + basePaint.fontMetrics.ascent - gap - furiganaPaint.fontMetrics.descent
         canvas.drawText(reading, readingX, furiganaY, furiganaPaint)
 
         if (pitchDownstep != null) {
             drawPitchContour(canvas, reading, readingX, furiganaY, furiganaPaint, pitchDownstep)
         }
+    }
+
+    /** A copy of [source] with explicit color/text-size overrides. Setting
+     *  them on the copy keeps rendering identical where a Paint copy does
+     *  not carry fields (Robolectric's legacy Paint). */
+    private fun copiedPaint(
+        source: Paint,
+        color: Int = source.color,
+        textSize: Float = source.textSize,
+    ): Paint = Paint(source).apply {
+        this.color = color
+        this.textSize = textSize
     }
 }
