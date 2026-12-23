@@ -1074,7 +1074,7 @@ class WordLookupSessionTest {
 
     private fun highlightSession(
         jitenChanges: Flow<Unit>? = null,
-        jitenUpdateEligible: (suspend (JitenSession) -> Boolean)? = null,
+        jitenUpdateEligible: (suspend (JitenSession) -> JitenUpdateCheck)? = null,
         highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult,
     ): Pair<WordLookupSession, WordBoxesView> {
         val v = WordBoxesView(overlayThemedContext(ctx))
@@ -1362,7 +1362,9 @@ class WordLookupSessionTest {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val (s, v) = highlightSession(
             jitenChanges = changes,
-            jitenUpdateEligible = { _ -> allowed },
+            jitenUpdateEligible = { _ ->
+                if (allowed) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.INELIGIBLE
+            },
         ) { _, _ ->
             colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
         }
@@ -1413,7 +1415,9 @@ class WordLookupSessionTest {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val (s, v) = highlightSession(
             jitenChanges = changes,
-            jitenUpdateEligible = { it == allowedSession },
+            jitenUpdateEligible = { session ->
+                if (session == allowedSession) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
+            },
         ) { _, _ ->
             colors((0 to 0) to JITEN_COLOR_NEW)
         }
@@ -1450,6 +1454,57 @@ class WordLookupSessionTest {
                 mapOf(0 to JITEN_COLOR_LEARNING),
                 v.field<Map<Int, Int>>("highlights"),
             )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `a stale session update neither clears B's colors nor cancels B's batch in flight`() {
+        val sessionA = JitenSession(1L, "ak_A", "owner_a", 9, 0L)
+        val sessionB = JitenSession(2L, "ak_B", "owner_b", 9, 0L)
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        val (s, v) = highlightSession(
+            jitenUpdateEligible = { session ->
+                if (session == sessionB) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
+            },
+        ) { _, _ ->
+            started.complete(Unit)
+            gate.await()
+            colors((0 to 0) to JITEN_COLOR_NEW)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("B's batch loader starts") { started.isCompleted }
+
+            // Stale A arrives while B's batch is in flight: B's batch must
+            // neither be cancelled nor its epoch invalidated.
+            val epochBefore = s.field<Long>("highlightEpoch")
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals("stale A does not clear/invalidate", epochBefore, s.field<Long>("highlightEpoch"))
+
+            gate.complete(Unit)
+            awaitHighlight("B's batch completes and applies") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+
+            // Stale A after B's colors are painted is also a no-op; so is a
+            // session-less callback.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.LEARNING))
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertEquals(
+                "B's painted colors stay",
+                mapOf(0 to JITEN_COLOR_NEW),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+            assertEquals(
+                mapOf((0 to 0) to JITEN_COLOR_NEW),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+            assertEquals("no stale clear invalidated the epoch", epochBefore, s.field<Long>("highlightEpoch"))
         } finally {
             s.release()
         }

@@ -443,16 +443,28 @@ class JitenOverlayHighlighterTest {
         prefs.jitenShowStatus = false
         assertFalse("toggle off invalidates publication", result.isCurrent())
         assertFalse("toggle off rejects updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertEquals(
+            "toggle off is an eligibility rejection",
+            JitenUpdateCheck.INELIGIBLE,
+            highlighter.updateCheck(SourceLangId.JA, sessionA),
+        )
         prefs.jitenShowStatus = true
         assertTrue(result.isCurrent())
         assertTrue(highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertEquals(JitenUpdateCheck.ALLOWED, highlighter.updateCheck(SourceLangId.JA, sessionA))
 
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_B").getOrThrow()
         val sessionB = repo.session()!!
         assertFalse("account rotation invalidates publication", result.isCurrent())
         assertFalse("account rotation rejects A's updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertEquals(
+            "A's update is stale, not an eligibility failure",
+            JitenUpdateCheck.STALE_SESSION,
+            highlighter.updateCheck(SourceLangId.JA, sessionA),
+        )
         assertTrue("B's updates are accepted without a reload", highlighter.isCurrent(SourceLangId.JA, sessionB))
+        assertEquals(JitenUpdateCheck.ALLOWED, highlighter.updateCheck(SourceLangId.JA, sessionB))
     }
 
     @Test fun `a producing session A update is rejected after rotation before any batch`() = runBlocking {
@@ -469,7 +481,12 @@ class JitenOverlayHighlighterTest {
         val sessionB = repo.session()!!
 
         assertFalse("A's update is not validated against current B", highlighter.isCurrent(SourceLangId.JA, sessionA))
+        assertEquals(
+            JitenUpdateCheck.STALE_SESSION,
+            highlighter.updateCheck(SourceLangId.JA, sessionA),
+        )
         assertTrue("B's update is current without a batch", highlighter.isCurrent(SourceLangId.JA, sessionB))
+        assertEquals(JitenUpdateCheck.ALLOWED, highlighter.updateCheck(SourceLangId.JA, sessionB))
     }
 
     @Test fun `account rotation while the status lookup is in flight returns no colors`() = runBlocking {

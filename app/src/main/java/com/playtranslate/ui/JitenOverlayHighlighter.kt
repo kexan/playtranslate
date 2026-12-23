@@ -49,6 +49,15 @@ internal fun jitenBoxHighlightColor(kinds: List<JitenStatusKind>): Int? = when {
 internal fun jitenBoxHighlightColor(states: List<Int>?, tracked: Boolean): Int? =
     jitenBoxHighlightColor(jitenStatusKinds(states, tracked))
 
+/** Outcome of validating a per-word highlight update: allowed to paint,
+ *  ineligible display (clear), or a stale producing account session (ignore
+ *  without touching another account's colors). */
+internal enum class JitenUpdateCheck {
+    ALLOWED,
+    INELIGIBLE,
+    STALE_SESSION,
+}
+
 /**
  * One highlight load's colors, plus a check that the account session and
  * eligibility they were resolved under are still current at publication.
@@ -103,15 +112,21 @@ internal class JitenOverlayHighlighter(
     /** Eligibility plus the producing operation's account [session] still
      *  current: whether a per-word highlight update may paint. Never
      *  validates against a different session just because it is current. */
-    suspend fun isCurrent(sourceLangId: SourceLangId, session: JitenSession): Boolean {
-        if (!isEligible(sourceLangId)) return false
+    suspend fun isCurrent(sourceLangId: SourceLangId, session: JitenSession): Boolean =
+        updateCheck(sourceLangId, session) == JitenUpdateCheck.ALLOWED
+
+    /** Eligibility and producing-session status for a per-word update: a
+     *  stale session is distinct from an inactive Jiten display so rejecting
+     *  it cannot clear another account's valid colors. */
+    suspend fun updateCheck(sourceLangId: SourceLangId, session: JitenSession): JitenUpdateCheck {
+        if (!isEligible(sourceLangId)) return JitenUpdateCheck.INELIGIBLE
         return try {
             val repo = repository ?: JitenRepository.get(appContext)
-            repo.isAccountCurrent(session)
+            if (repo.isAccountCurrent(session)) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            false
+            JitenUpdateCheck.STALE_SESSION
         }
     }
 

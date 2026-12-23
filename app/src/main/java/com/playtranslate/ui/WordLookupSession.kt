@@ -86,9 +86,9 @@ internal class WordLookupSession(
      *  disconnect, the status display/API key preference changing). */
     private val jitenChanges: Flow<Unit>? = null,
     /** True while a Jiten state update from the producing account session may
-     *  paint colors (JA, configured, status display on, and that session
-     *  still current). */
-    private val jitenUpdateEligible: (suspend (JitenSession) -> Boolean)? = null,
+     *  paint colors, or which kind of rejection it is (eligibility vs stale
+     *  session). */
+    private val jitenUpdateEligible: (suspend (JitenSession) -> JitenUpdateCheck)? = null,
 ) {
     private val magnifier = kit.magnifier
     private val lookup = kit.lookup
@@ -341,21 +341,25 @@ internal class WordLookupSession(
         val loadAtRequest = loadId
         val epochAtRequest = highlightEpoch
         scope.launch {
-            val allowed = try {
+            val checkResult = try {
                 check(producingSession)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                false
+                JitenUpdateCheck.STALE_SESSION
             }
             if (closed || pending || loadAtRequest != loadId || epochAtRequest != highlightEpoch) {
                 return@launch
             }
-            if (!allowed) {
-                clearJitenHighlights()
-                return@launch
+            when (checkResult) {
+                JitenUpdateCheck.ALLOWED ->
+                    applyJitenHighlightUpdate(surface, kinds, requestVersion)
+                // Toggle/key eligibility turned off: clear shown colors.
+                JitenUpdateCheck.INELIGIBLE -> clearJitenHighlights()
+                // A stale account's update is a no-op: it must not erase or
+                // cancel colors belonging to the current account.
+                JitenUpdateCheck.STALE_SESSION -> return@launch
             }
-            applyJitenHighlightUpdate(surface, kinds, requestVersion)
         }
     }
 
