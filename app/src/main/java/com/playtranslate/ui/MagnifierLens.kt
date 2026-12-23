@@ -544,6 +544,11 @@ class MagnifierLens(
         lensView?.layoutRowsForTest(rowHeightCssPx)
     }
 
+    /** The lens document's pinned-head setting, and its view's once built. */
+    @VisibleForTesting
+    internal fun pinnedHeadsForTest(): Pair<Boolean, Boolean?>? =
+        lensView?.let { it.pinnedHeadsForTest() to it.documentViewPinnedHeadsForTest() }
+
     /** The rows the lens has bound, in visual order. */
     @VisibleForTesting
     internal fun shownRowsForTest(): List<DefRow> = lensView?.shownRowsForTest().orEmpty()
@@ -1767,6 +1772,9 @@ class MagnifierLens(
             // The lens is where the word is read: everything, links live.
             full = true,
             onLayout = ::onDocumentLayout,
+            // One definitions document scrolling naturally in the lens's own
+            // ScrollView: no pinned-head line-up inside its WebView.
+            pinnedHeads = false,
         )
 
         /** [MagnifierLens.explanationOf]. */
@@ -2656,6 +2664,9 @@ class MagnifierLens(
 
         // What a JVM test needs to stand in for the page and read the result.
         fun layoutRowsForTest(rowHeightCssPx: Int) = list.layoutForTest(rowHeightCssPx)
+        fun pinnedHeadsForTest(): Boolean = list.pinnedHeadsForTest
+        fun documentViewPinnedHeadsForTest(): Boolean? =
+            (documentSlot.getChildAt(0) as? DefinitionDocumentView)?.pinnedHeads
         fun shownRowsForTest(): List<DefRow> = list.shownDocRows
         fun cursorForTest(): Pair<String, String>? = docCursor
         fun navRingForTest(): Rect? = focusRing.targetForTest

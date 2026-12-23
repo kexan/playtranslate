@@ -16,6 +16,8 @@ import androidx.core.widget.NestedScrollView
 import com.playtranslate.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,11 +79,12 @@ class DefinitionDocumentViewLineUpTest {
         abovePx: Int = 100,
         framePx: Int = 1000,
         belowPx: Int = 100,
+        pinnedHeads: Boolean = true,
     ) {
         activity = Robolectric.buildActivity(Host::class.java).setup().get()
         val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         column.addView(View(activity), LinearLayout.LayoutParams(MATCH, abovePx))
-        frame = DefinitionDocumentView(activity)
+        frame = DefinitionDocumentView(activity, pinnedHeads)
         column.addView(frame, LinearLayout.LayoutParams(MATCH, framePx))
         column.addView(View(activity), LinearLayout.LayoutParams(MATCH, belowPx))
         val root = FrameLayout(activity)
@@ -256,6 +259,67 @@ class DefinitionDocumentViewLineUpTest {
         draw()
         assertEquals(250, next.scrollY)
         assertEquals(-250, pane.scrollY)
+    }
+
+    // ── Natural page scroll (pinned heads off) ──────────────────────────
+
+    @Test fun `with pinned heads off the page is a direct child at the full frame height`() {
+        host(framePx = 1000, pinnedHeads = false)
+        assertSame(page, frame.getChildAt(0))
+        assertSame(page, frame.pageView)
+        assertEquals("no pane wrapper", 1, frame.childCount)
+        assertEquals("not capped to the viewport", 1000, page.height)
+        assertEquals("the frame keeps the document's height", 1000, frame.height)
+    }
+
+    @Test fun `with pinned heads off the viewport changing height does not cap the page`() {
+        host(framePx = 1000, pinnedHeads = false)
+        viewport.layoutParams = viewport.layoutParams.apply { height = 300 }
+        idle()
+        assertEquals(300, viewport.height)
+        assertEquals(1000, page.height)
+    }
+
+    @Test fun `with pinned heads off the host scrolls the page naturally with no inner scroll or translation`() {
+        for (scroller in listOf(Scroller.SCROLL_VIEW, Scroller.NESTED)) {
+            host(scroller, framePx = 1000, pinnedHeads = false)
+            val label = scroller.name
+            frame.pageLaidOut()
+            val frameTop = screenTop(frame)
+            scrollTo(350)
+            assertEquals("$label: the page itself does not scroll", 0, page.scrollY)
+            assertEquals("$label: no pane translation", 0, frame.getChildAt(0).translationY.toInt())
+            assertEquals("$label: the page moves with the frame", screenTop(frame), screenTop(page))
+            assertEquals("$label: the host scrolled the frame up", frameTop - 350, screenTop(frame))
+            scrollTo(600)
+            assertEquals(label, 0, page.scrollY)
+            assertEquals(label, screenTop(frame), screenTop(page))
+            assertEquals(label, frameTop - 600, screenTop(frame))
+        }
+    }
+
+    @Test fun `with pinned heads off nothing changes the page scroll and a new page replaces the old at full height`() {
+        host(framePx = 1000, pinnedHeads = false)
+        frame.pageLaidOut()
+        scrollTo(350)
+        assertEquals(0, page.scrollY)
+        val next = Page(activity)
+        frame.showPageForTest(next)
+        idle()
+        assertSame(next, frame.getChildAt(0))
+        assertEquals(1, frame.childCount)
+        assertEquals(1000, next.height)
+        assertEquals(0, next.scrollY)
+        assertNull("the old page is gone", page.parent)
+    }
+
+    @Test fun `with pinned heads off the frame still takes focus once the page has laid out`() {
+        host(framePx = 1000, pinnedHeads = false)
+        assertTrue(frame.requestFocus())
+        idle()
+        assertTrue(frame.isFocused)
+        frame.pageLaidOut()
+        assertTrue(frame.isFocused)
     }
 
     // ── What makes it draw again ────────────────────────────────────────

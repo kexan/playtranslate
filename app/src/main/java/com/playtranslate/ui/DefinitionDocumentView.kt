@@ -55,9 +55,19 @@ import kotlin.math.min
  * of its own on focus.
  *
  * The document's behaviour is the document's; this class forwards it, and
- * keeps the page lined up with what is visible of it.
+ * keeps the page lined up with what is visible of it while [pinnedHeads] is
+ * true (word lists and pages). With [pinnedHeads] false (the lens's single
+ * definitions document) the page is the frame's direct child at the full
+ * document height the host gives the frame, and the host's scroller scrolls
+ * it naturally: no inner scroll, line-up or per-scroll invalidation.
  */
-internal class DefinitionDocumentView(context: Context) : FrameLayout(context) {
+internal class DefinitionDocumentView(
+    context: Context,
+    /** Whether word heads pin at the visible top, with the page following the
+     *  host's scroll inside a capped pane. False lets the page scroll with
+     *  the host as one tall document. */
+    val pinnedHeads: Boolean = true,
+) : FrameLayout(context) {
 
     /** The document's side of focus and keys. */
     interface Keys {
@@ -100,7 +110,7 @@ internal class DefinitionDocumentView(context: Context) : FrameLayout(context) {
         // highlight would wash the whole list.
         defaultFocusHighlightEnabled = false
         setRevealOnFocusHint(false)
-        addView(pane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (pinnedHeads) addView(pane, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
     /** Shows [shell]'s page in this frame, in place of any other, unscrolled
@@ -113,23 +123,31 @@ internal class DefinitionDocumentView(context: Context) : FrameLayout(context) {
     fun showPageForTest(page: View) = showPage(page)
 
     private fun showPage(page: View) {
-        pane.removeAllViews()
+        if (pinnedHeads) {
+            pane.removeAllViews()
+            pane.scrollTo(0, 0)
+        } else {
+            removeAllViews()
+        }
         (page.parent as? ViewGroup)?.removeView(page)
         lined = false
-        pane.scrollTo(0, 0)
-        pane.addView(page, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        if (pinnedHeads) {
+            pane.addView(page, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        } else {
+            addView(page, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+        }
     }
 
     /** The page has laid out its rows (a layout report): it can take the
      *  scroll now, and its room for it may have changed. */
     fun pageLaidOut() {
         lined = true
-        pane.invalidate()
+        if (pinnedHeads) pane.invalidate()
     }
 
     /** The WebView this frame shows, for a test. */
     @get:VisibleForTesting
-    val pageView: View? get() = pane.getChildAt(0)
+    val pageView: View? get() = if (pinnedHeads) pane.getChildAt(0) else getChildAt(0)
 
     fun navActions(): List<NavAction> = keys?.navActions().orEmpty()
 
@@ -149,16 +167,19 @@ internal class DefinitionDocumentView(context: Context) : FrameLayout(context) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (!pinnedHeads) return
         viewport = scrollerAround(this)?.also { it.addOnLayoutChangeListener(viewportLaidOut) }
         viewTreeObserver.addOnScrollChangedListener(redraw)
         viewTreeObserver.addOnGlobalLayoutListener(redrawAfterLayout)
     }
 
     override fun onDetachedFromWindow() {
-        viewport?.removeOnLayoutChangeListener(viewportLaidOut)
-        viewport = null
-        viewTreeObserver.removeOnScrollChangedListener(redraw)
-        viewTreeObserver.removeOnGlobalLayoutListener(redrawAfterLayout)
+        if (pinnedHeads) {
+            viewport?.removeOnLayoutChangeListener(viewportLaidOut)
+            viewport = null
+            viewTreeObserver.removeOnScrollChangedListener(redraw)
+            viewTreeObserver.removeOnGlobalLayoutListener(redrawAfterLayout)
+        }
         super.onDetachedFromWindow()
     }
 
@@ -197,6 +218,7 @@ internal class DefinitionDocumentView(context: Context) : FrameLayout(context) {
      *  follows the page's actual scroll, so the rows never move even when
      *  the page holds a scroll back. Nothing visible: as it was. */
     private fun lineUp() {
+        if (!pinnedHeads) return
         val page = pane.getChildAt(0) ?: return
         if (lined && isShown && getLocalVisibleRect(visible)) {
             val s = visible.top

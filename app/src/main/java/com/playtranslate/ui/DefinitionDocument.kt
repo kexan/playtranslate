@@ -148,6 +148,12 @@ internal class DefinitionDocument(
      *  ([DefRow.Imported.words], [DefRow.Sense.words]); null for a document
      *  with no such row. */
     private val onTextTap: ((row: DefRow, tap: TextTap) -> Unit)? = null,
+    /** Whether word heads pin at the top of what is visible while their
+     *  definitions scroll under them ([DefinitionDocumentView]). False for a
+     *  single definitions document (the lens), whose page scrolls naturally
+     *  with the host and has no pinned-head geometry to account for. */
+    @get:VisibleForTesting
+    val pinnedHeads: Boolean = true,
 ) {
     /**
      * A tap on a row's text, as the page reports it: the run of [text] it
@@ -517,7 +523,7 @@ internal class DefinitionDocument(
             return false
         }
         hideNotice()
-        val v = view ?: DefinitionDocumentView(ctx).also {
+        val v = view ?: DefinitionDocumentView(ctx, pinnedHeads).also {
             view = it
             it.keys = keys
             it.addOnAttachStateChangeListener(attach)
@@ -824,6 +830,7 @@ internal class DefinitionDocument(
      *  head's buttons need only themselves. */
     private fun revealRect(t: DocTarget, out: Rect) {
         drawnRect(t, out)
+        if (!pinnedHeads) return
         val head = heads[t.rowId] ?: return
         if (t.top >= head.top + head.height) out.top -= (head.height * density).roundToInt()
     }
@@ -889,6 +896,7 @@ internal class DefinitionDocument(
      * ahead of the draw follows a scroll the line-up is about to take.
      */
     private fun pinShiftPx(t: DocTarget): Int {
+        if (!pinnedHeads) return 0
         val head = heads[t.rowId] ?: return 0
         if (t.top < head.top || t.top + t.height > head.top + head.height) return 0
         val visibleTop = visibleTopCss() ?: return 0
@@ -936,7 +944,7 @@ internal class DefinitionDocument(
      *  any press ends the one before. */
     private fun perform(row: DefRow, action: String) {
         val top = visibleTopPx()
-        anchor = if (top != null && changesRow(row, action) && headPinned(row.id)) {
+        anchor = if (pinnedHeads && top != null && changesRow(row, action) && headPinned(row.id)) {
             PendingAnchor(row.id, action, top)
         } else {
             null
@@ -967,6 +975,7 @@ internal class DefinitionDocument(
     /** Whether row [rowId]'s head is pinned now: what is visible begins
      *  below the head's own place. */
     private fun headPinned(rowId: String): Boolean {
+        if (!pinnedHeads) return false
         val head = heads[rowId] ?: return false
         val visibleTop = visibleTopCss() ?: return false
         return visibleTop > head.top
@@ -1094,12 +1103,14 @@ internal class DefinitionDocument(
         val now = was?.let { DocNav.settle(laid, it.rowId, it.act) }
         if (was != null && now != null && now.act != was.act) setCursor(now) else cursor = now
         view?.pageLaidOut()
-        anchor?.let { a ->
-            when {
-                visibleTopPx() != a.visibleTop -> anchor = null
-                a.armed && a.rowId in redrawn -> {
-                    anchor = null
-                    bringToTop(a.rowId)
+        if (pinnedHeads) {
+            anchor?.let { a ->
+                when {
+                    visibleTopPx() != a.visibleTop -> anchor = null
+                    a.armed && a.rowId in redrawn -> {
+                        anchor = null
+                        bringToTop(a.rowId)
+                    }
                 }
             }
         }

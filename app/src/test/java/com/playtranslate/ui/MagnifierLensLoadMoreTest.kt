@@ -115,6 +115,12 @@ class MagnifierLensLoadMoreTest {
 
     private fun words(): List<String> = lens.shownRowsForTest().filterIsInstance<DefRow.Word>().map { it.data.word }
 
+    @Test fun `the lens's definitions document scrolls naturally instead of pinning word heads`() {
+        lens.setSplitDefinitions(primary, listOf(sec1, sec2), false)
+        laidOut()
+        assertEquals("the document and its view both have pinned heads off", false to false, lens.pinnedHeadsForTest())
+    }
+
     @Test fun `every section is a row with its own word, the tapped unit's first, and the pill steps aside`() {
         assertTrue("the magnifier and the loading lens name the word in the pill", run {
             lens.setLoading("弾ける", "はじける")

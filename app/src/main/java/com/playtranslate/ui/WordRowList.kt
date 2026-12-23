@@ -62,6 +62,11 @@ internal class WordRowList<T>(
      *  row's button is tapped, as the Ask section asks before it takes a
      *  question ([AskSectionBinder]). */
     private val hasLlm: () -> Boolean = { TranslationBackendRegistry.hasCompleter() },
+    /** Whether word heads pin at the visible top while their definitions
+     *  scroll under them ([DefinitionDocument.pinnedHeads]): true for the
+     *  app's lists and pages, false for the lens's single definitions
+     *  document, which scrolls naturally with its host. */
+    private val pinnedHeads: Boolean = true,
 ) {
     /** What a row shows of its word. [data]'s Anki decks are the list's to
      *  fill ([Host.deckBadges]); the rest is drawn as given. */
@@ -159,6 +164,7 @@ internal class WordRowList<T>(
         theme = theme,
         onAction = ::onRowAction,
         onLayout = onLayout,
+        pinnedHeads = pinnedHeads,
     )
 
     private var rows: List<T> = emptyList()
@@ -605,6 +611,10 @@ internal class WordRowList<T>(
     val awaitsFirstLayout: Boolean
         get() = !released && shown && !(rows.isEmpty() && footer == null) &&
             !document.showsNotice && !document.buildFailed && document.heightPx <= 1
+
+    /** Whether this list's document pins word heads ([DefinitionDocument.pinnedHeads]). */
+    @get:VisibleForTesting
+    val pinnedHeadsForTest: Boolean get() = document.pinnedHeads
 
     /** The word rows as last published, in drawn order. */
     @get:VisibleForTesting

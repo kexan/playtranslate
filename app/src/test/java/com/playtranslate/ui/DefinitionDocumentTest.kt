@@ -10,8 +10,12 @@ import android.os.Bundle
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
 import com.playtranslate.R
 import com.playtranslate.model.ImportedSense
 import com.playtranslate.model.ImportedSenseGroup
@@ -28,6 +32,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -415,6 +420,75 @@ class DefinitionDocumentTest {
 
         doc.setRows(listOf(row("other")), "ja")
         assertEquals("a new row set starts with none", emptyMap<String, DocLabel>(), doc.labels)
+    }
+
+    @Test fun `with pinned heads off a natural scrolled page leaves rects rings and reveals unshifted`() {
+        val root = FrameLayout(activity)
+        val scroll = ScrollView(activity)
+        val column = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val match = ViewGroup.LayoutParams.MATCH_PARENT
+        val wrap = ViewGroup.LayoutParams.WRAP_CONTENT
+        column.addView(View(activity), LinearLayout.LayoutParams(match, 100))
+        val ownSlot = FrameLayout(activity)
+        column.addView(ownSlot, LinearLayout.LayoutParams(match, wrap))
+        column.addView(View(activity), LinearLayout.LayoutParams(match, 1000))
+        scroll.addView(column, ViewGroup.LayoutParams(match, wrap))
+        root.addView(scroll, FrameLayout.LayoutParams(match, 400))
+        activity.setContentView(root)
+        val own = DefinitionDocument(
+            activity, ownSlot, scope,
+            theme = {
+                DefinitionsDocument.DocTheme(
+                    DefinitionsDocument.Tokens(-1, -2, -3, -4, -5, 16.5f), divider = -6, band = -7,
+                )
+            },
+            onAction = { row, act -> actions += row.id to act },
+            buildOn = Dispatchers.Main.immediate,
+            pinnedHeads = false,
+        )
+        try {
+            val explained = row("w1").copy(explain = DefRow.Explain(answer = DefRow.Answer("In this sentence", "an answer")))
+            own.setRows(listOf(row("w0"), explained, row("w2")), "ja")
+            idle()
+            own.layoutForTest(300, readingsLines = setOf("w1"))
+            idle()
+            assertFalse("the document knows its heads do not pin", own.pinnedHeads)
+            val docView = ownSlot.getChildAt(0) as DefinitionDocumentView
+            assertFalse(docView.pinnedHeads)
+            assertSame("the page is the frame's direct child", docView.pageView, docView.getChildAt(0))
+            assertEquals("at the full document height", 900, docView.height)
+
+            scroll.scrollTo(0, 100 + 450)
+            idle()
+            val viewportTop = IntArray(2).also { scroll.getLocationOnScreen(it) }[1]
+            val frameTop = IntArray(2).also { docView.getLocationOnScreen(it) }[1]
+            assertEquals("precondition: the host scrolled the natural page", viewportTop - 450, frameTop)
+            fun rect(rowId: String, act: String) = Rect().also { assertTrue(own.rectOnScreen(rowId, act, it)) }
+            fun ring(rowId: String, act: String) = Rect().also { assertTrue(own.ringRectOnScreen(rowId, act, it)) }
+            fun reveal(rowId: String, act: String) = Rect().also { assertTrue(own.revealRectOnScreen(rowId, act, it)) }
+
+            // The head's button stays at the row's top 300, where the natural
+            // page draws it; a pinned head would move it to the visible top.
+            val speak = rect("w1", DefAction.SPEAK)
+            assertEquals("no pin shift on the head's button", frameTop + 300, speak.top)
+            assertEquals(viewportTop - 150, speak.top)
+            // The word and readings ring together in place: no pinned shift
+            // cuts the readings off the ring.
+            val open = ring("w1", DefAction.OPEN)
+            assertEquals(frameTop + 309, open.top)
+            assertEquals(53, open.height())
+            // A target under the head is revealed as it is drawn, with no
+            // head height reserved above it.
+            val x = rect("w1", DefAction.EXPLAIN_CLOSE)
+            assertEquals("no head room reserved", x, reveal("w1", DefAction.EXPLAIN_CLOSE))
+            // A tap that changes the row arms no pending pinned-head anchor.
+            own.activate("w1", DefAction.EXPLAIN)
+            assertEquals("w1" to DefAction.EXPLAIN, actions.last())
+            own.layoutForTest(300, redrawn = setOf("w1"))
+            assertEquals("the host was left where it was", 550, scroll.scrollY)
+        } finally {
+            own.release()
+        }
     }
 
     @Test fun `the heads a report names are kept by their rows' own ids, and a new row set starts with none`() {
