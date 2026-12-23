@@ -221,24 +221,25 @@ internal class JitenOverlayHighlighter(
             val lineTokens = tokens.getOrNull(lineIndex) ?: continue
             for (tokenIndex in lineTokens.indices) {
                 val token = lineTokens[tokenIndex]
-                val lookupKey = token.lookupForm to token.reading
+                val reading = token.reading?.ifBlank { null }
+                val lookupKey = token.lookupForm to reading
                 val entry = if (entryCache.containsKey(lookupKey)) {
                     entryCache[lookupKey]
                 } else {
-                    val found = lookupEntry(sourceLangId, token.lookupForm, token.reading)
+                    val found = lookupEntry(sourceLangId, token.lookupForm, reading)
                     entryCache[lookupKey] = found
                     found
                 }
-                val identityKey = Triple(token.surface, token.lookupForm, token.reading)
+                val identityKey = Triple(token.surface, token.lookupForm, reading)
                 val identity = if (identityCache.containsKey(identityKey)) {
                     identityCache[identityKey]
                 } else {
                     val computed = entry?.let { e ->
                         val display = e.headwordDisplay(
-                            e.selectHeadword(token.surface, token.lookupForm, token.reading),
+                            e.selectHeadword(token.surface, token.lookupForm, reading),
                             token.surface,
                         )
-                        jitenWordIdentity(e, display, token.lookupForm, token.reading, token.surface)
+                        jitenWordIdentity(e, display, token.lookupForm, reading, token.surface)
                     }
                     identityCache[identityKey] = computed
                     computed
@@ -276,21 +277,26 @@ internal class JitenOverlayHighlighter(
 
     /**
      * The same JitenReader palette for the in-app source text's tap spans:
-     * resolves each span's lookup identity through the local dictionary (the
-     * same identity the word detail, drag lens and definitions boxes use),
-     * batches the repository reads, and returns colors keyed by the span's
-     * char range in the displayed text. Neutral states (mature, mastered,
-     * redundant, unresolved) are omitted so the text keeps its default
-     * color. Every guard and failure matches [highlights]; cancellation
-     * propagates.
+     * resolves each span's lookup identity through the local dictionary with
+     * the SAME token inputs the definitions boxes use (the token's surface,
+     * lookup form and tokenizer reading hint — never the resolved span
+     * reading), batches the repository reads, and returns colors keyed by the
+     * span's char range in the displayed text. When [defaultColor] is given
+     * (the theme's accent, matching the boxes' default outline) every
+     * tappable span starts at it: authoritative state colors override it, and
+     * neutral states, missing identities and failed state reads keep it
+     * while eligibility holds. With no [defaultColor], neutral states are
+     * omitted as before. Every guard and failure matches [highlights];
+     * cancellation propagates.
      */
     suspend fun highlightsForSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
+        defaultColor: Int? = null,
     ): JitenSpanHighlightResult {
         return try {
             if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
-            withContext(Dispatchers.IO) { loadSpans(sourceLangId, spans) }
+            withContext(Dispatchers.IO) { loadSpans(sourceLangId, spans, defaultColor) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -302,58 +308,89 @@ internal class JitenOverlayHighlighter(
     private suspend fun loadSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
+        defaultColor: Int?,
     ): JitenSpanHighlightResult {
         if (spans.isEmpty()) return JitenSpanHighlightResult.EMPTY
         val entryCache = HashMap<Pair<String, String?>, DictionaryEntry?>()
         val identityCache = HashMap<Triple<String, String, String?>, JitenWordIdentity?>()
         val rangesByIdentity = LinkedHashMap<JitenWordIdentity, MutableList<IntRange>>()
         val claimedRanges = HashSet<IntRange>()
+        val colors = LinkedHashMap<IntRange, Int>()
 
         for (span in spans) {
             if (span.range.isEmpty() || span.range in claimedRanges) continue
-            val reading = span.reading.ifBlank { null }
-            val lookupKey = span.lookupForm to reading
+            claimedRanges.add(span.range)
+            if (defaultColor != null) colors[span.range] = defaultColor
+            val reading = span.token.reading?.ifBlank { null }
+            val surface = span.token.surface
+            val lookupForm = span.lookupForm
+            val lookupKey = lookupForm to reading
             val entry = if (entryCache.containsKey(lookupKey)) {
                 entryCache[lookupKey]
             } else {
-                val found = lookupEntry(sourceLangId, span.lookupForm, reading)
+                val found = lookupEntry(sourceLangId, lookupForm, reading)
                 entryCache[lookupKey] = found
                 found
             }
-            val identityKey = Triple(span.token.surface, span.lookupForm, reading)
+            val identityKey = Triple(surface, lookupForm, reading)
             val identity = if (identityCache.containsKey(identityKey)) {
                 identityCache[identityKey]
             } else {
                 val computed = entry?.let { e ->
                     val display = e.headwordDisplay(
-                        e.selectHeadword(span.token.surface, span.lookupForm, reading),
-                        span.token.surface,
+                        e.selectHeadword(surface, lookupForm, reading),
+                        surface,
                     )
-                    jitenWordIdentity(e, display, span.lookupForm, reading, span.token.surface)
+                    jitenWordIdentity(e, display, lookupForm, reading, surface)
                 }
                 identityCache[identityKey] = computed
                 computed
             } ?: continue
-            claimedRanges.add(span.range)
             rangesByIdentity.getOrPut(identity) { mutableListOf() }.add(span.range)
         }
-        if (rangesByIdentity.isEmpty()) return JitenSpanHighlightResult.EMPTY
+        if (claimedRanges.isEmpty()) return JitenSpanHighlightResult.EMPTY
 
         val repo = repository ?: JitenRepository.get(appContext)
-        val session = repo.session() ?: return JitenSpanHighlightResult.EMPTY
+        if (rangesByIdentity.isEmpty()) {
+            if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
+            if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
+            val session = try {
+                repo.session()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                null
+            }
+            val generation = repo.currentAccountGeneration()
+            return JitenSpanHighlightResult(colors) {
+                isEligible(sourceLangId) &&
+                    if (session != null) repo.isAccountCurrent(session)
+                    else repo.currentAccountGeneration() == generation
+            }
+        }
+
+        val session = repo.session()
+        if (session == null) {
+            if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
+            if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
+            val generation = repo.currentAccountGeneration()
+            return JitenSpanHighlightResult(colors) {
+                isEligible(sourceLangId) && repo.currentAccountGeneration() == generation
+            }
+        }
         if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
-        val resolved = repo.resolveStatuses(session, rangesByIdentity.keys.toList())
-            .getOrNull() ?: return JitenSpanHighlightResult.EMPTY
+        val resolved = repo.resolveStatuses(session, rangesByIdentity.keys.toList()).getOrNull()
         if (!isEligible(sourceLangId) || !repo.isAccountCurrent(session)) {
             return JitenSpanHighlightResult.EMPTY
         }
 
-        val colors = LinkedHashMap<IntRange, Int>()
-        for ((identity, ranges) in rangesByIdentity) {
-            val snapshot = resolved[identity]?.snapshot ?: continue
-            if (!snapshot.authoritative) continue
-            val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
-            for (range in ranges) colors[range] = color
+        if (resolved != null) {
+            for ((identity, ranges) in rangesByIdentity) {
+                val snapshot = resolved[identity]?.snapshot ?: continue
+                if (!snapshot.authoritative) continue
+                val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
+                for (range in ranges) colors[range] = color
+            }
         }
         if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
         return JitenSpanHighlightResult(colors) {

@@ -52,6 +52,7 @@ import com.playtranslate.translation.BackendFailureKind
 import com.playtranslate.translation.FakeSwitchedBackend
 import com.playtranslate.translation.TranslationBackend
 import com.playtranslate.translation.TranslationBackendRegistry
+import com.playtranslate.themeColor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -1635,6 +1636,45 @@ class TranslationResultContentTest {
             // Status display off recomputes/clears the current highlights.
             page.prefs.jitenShowStatus = false
             waitUntil("status display off clears Jiten colors") {
+                jitenColorAt(0) == null && jitenColorAt(2) == null
+            }
+        } finally {
+            page.dispose()
+        }
+    }
+
+    @Test
+    fun `Jiten colors use the accent baseline for neutral words and clear when status display turns off`() {
+        val page = openJitenPage()
+        try {
+            val text = "猫が食べる。"
+            content.render(ResultState.Ready(result(text, "The cat eats.")))
+            idle()
+            val accent = activity.themeColor(R.attr.ptAccent)
+            val analyzed = jitenAnalyzed(
+                text,
+                TokenSpan("猫", "猫", "ねこ"),
+                TokenSpan("食べる", "食べる", "たべる"),
+            )
+            page.transport.respond(
+                200,
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
+            )
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(5)))
+            content.renderWordLookups(analyzed)
+
+            waitUntil("Jiten colors paint the accent baseline and state override") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == accent
+            }
+            assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
+            assertEquals("neutral mastered word gets the accent baseline", accent, jitenColorAt(2))
+            assertNull("non-tappable text stays uncolored", jitenColorAt(1))
+
+            page.prefs.jitenShowStatus = false
+            waitUntil("status display off clears the accent baseline and overrides") {
                 jitenColorAt(0) == null && jitenColorAt(2) == null
             }
         } finally {

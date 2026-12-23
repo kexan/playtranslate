@@ -26,6 +26,7 @@ import com.playtranslate.language.SourceLanguageProfiles
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.TextSegments
+import com.playtranslate.themeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -224,6 +225,28 @@ class TranslationSectionBinderJitenColorTest {
         assertTrue("ruby draw recorded (${recorder.texts})", ruby != null)
         assertEquals("ruby follows the base's Jiten color", JITEN_COLOR_NEW, ruby!!.color)
         assertEquals("ruby stays half size", 20f, ruby.size, 0.01f)
+    }
+
+    @Test
+    fun `binder paints the accent baseline for every span with state overrides and clears all`() {
+        prefs.showFuriganaInline = false
+        binder.bindSource(TextSegments.ofText(TEXT))
+        val accent = activity.themeColor(R.attr.ptAccent)
+        val colors = mapOf(
+            0..0 to accent,
+            1..1 to accent,
+            2..4 to JITEN_COLOR_NEW,
+            5..5 to accent,
+        )
+        binder.setJitenHighlights(colors)
+        assertColors(binder.tvOriginal.text as Spanned, colors)
+
+        binder.setJitenHighlights(emptyMap())
+        val text = binder.tvOriginal.text as Spanned
+        assertTrue(
+            "clearing removes both the accent base and overrides",
+            text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty(),
+        )
     }
 
     @Test

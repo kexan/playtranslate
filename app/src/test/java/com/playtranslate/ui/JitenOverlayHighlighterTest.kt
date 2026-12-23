@@ -566,7 +566,9 @@ class JitenOverlayHighlighterTest {
 
     // ── source-text span highlighter ───────────────────────────────────
 
-    @Test fun `span highlighter maps Jiten states to palette colors and omits neutral states`() = runBlocking {
+    private val defaultAccent = 0xFF00BCD4.toInt()
+
+    @Test fun `span highlighter maps Jiten states to palette colors and gives neutral states the default accent`() = runBlocking {
         configureKey()
         val entries = mapOf(
             "食べる" to entry(3, "食べる", "たべる"),
@@ -612,11 +614,15 @@ class JitenOverlayHighlighterTest {
             ),
         )
 
-        val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        val result = highlighter.highlightsForSpans(
+            SourceLangId.JA,
+            spans,
+            defaultColor = defaultAccent,
+        )
 
         assertEquals("unique dictionary lookups only", 6, lookups.size)
         assertEquals("食べる" to "たべる", lookups[0])
-        assertEquals("blank span reading is passed as no hint", "飲む" to null, lookups[1])
+        assertEquals("blank token reading is passed as no hint", "飲む" to null, lookups[1])
         assertEquals("two calls for all identities", callsBefore + 2, transport.calls.size)
         val resolveCall = transport.calls[callsBefore]
         assertEquals(
@@ -634,6 +640,7 @@ class JitenOverlayHighlighterTest {
             mapOf(
                 0..1 to JITEN_COLOR_NEW,
                 2..3 to JITEN_COLOR_LEARNING,
+                4..5 to defaultAccent,
                 6..7 to JITEN_COLOR_MUTED,
                 8..9 to JITEN_COLOR_DUE,
                 10..11 to JITEN_COLOR_DUE,
@@ -641,7 +648,7 @@ class JitenOverlayHighlighterTest {
             ),
             result.colors,
         )
-        assertFalse("mastered keeps the default text color", result.colors.containsKey(4..5))
+        assertEquals("mastered keeps the default accent", defaultAccent, result.colors[4..5])
         assertTrue(result.isCurrent())
     }
 
@@ -663,39 +670,56 @@ class JitenOverlayHighlighterTest {
         val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
 
         configureKey()
-        assertTrue(highlighter.highlightsForSpans(SourceLangId.EN, spans).colors.isEmpty())
+        assertTrue(
+            highlighter.highlightsForSpans(
+                SourceLangId.EN, spans, defaultColor = defaultAccent,
+            ).colors.isEmpty(),
+        )
         assertEquals("non-JA never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
         prefs.jitenShowStatus = false
-        assertTrue(highlighter.highlightsForSpans(SourceLangId.JA, spans).colors.isEmpty())
+        assertTrue(
+            highlighter.highlightsForSpans(
+                SourceLangId.JA, spans, defaultColor = defaultAccent,
+            ).colors.isEmpty(),
+        )
         assertEquals("status display off never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
         prefs.jitenShowStatus = true
         sp().edit().remove("jiten_api_key").commit()
-        assertTrue(highlighter.highlightsForSpans(SourceLangId.JA, spans).colors.isEmpty())
+        assertTrue(
+            highlighter.highlightsForSpans(
+                SourceLangId.JA, spans, defaultColor = defaultAccent,
+            ).colors.isEmpty(),
+        )
         assertEquals("no key never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
         configureKey()
-        assertTrue(highlighter.highlightsForSpans(SourceLangId.JA, emptyList()).colors.isEmpty())
+        assertTrue(
+            highlighter.highlightsForSpans(
+                SourceLangId.JA, emptyList(), defaultColor = defaultAccent,
+            ).colors.isEmpty(),
+        )
         assertTrue(transport.calls.isEmpty())
     }
 
-    @Test fun `span with no dictionary identity makes no network calls`() = runBlocking {
+    @Test fun `span with no dictionary identity still gets the default accent and makes no network calls`() = runBlocking {
         configureKey()
         val highlighter = highlighter { _, _ -> null }
         val result = highlighter.highlightsForSpans(
             SourceLangId.JA,
             listOf(tapSpan(0..1, "無し", "なし")),
+            defaultColor = defaultAccent,
         )
-        assertTrue(result.colors.isEmpty())
-        assertFalse(result.isCurrent())
+        assertEquals(mapOf(0..1 to defaultAccent), result.colors)
+        assertTrue(result.isCurrent())
         assertTrue(transport.calls.isEmpty())
     }
 
-    @Test fun `span resolver or state failure degrades to no highlights`() = runBlocking {
+    @Test fun `span resolver or state failure keeps the default accent when eligible`() = runBlocking {
         configureKey()
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
@@ -703,24 +727,31 @@ class JitenOverlayHighlighterTest {
         val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
 
         transport.respond(500, """{"error":"down"}""")
-        val failedResolve = highlighter.highlightsForSpans(SourceLangId.JA, spans)
-        assertTrue(failedResolve.colors.isEmpty())
-        assertFalse(failedResolve.isCurrent())
+        val failedResolve = highlighter.highlightsForSpans(
+            SourceLangId.JA, spans, defaultColor = defaultAccent,
+        )
+        assertEquals(mapOf(0..1 to defaultAccent), failedResolve.colors)
+        assertTrue(failedResolve.isCurrent())
 
         // Resolve works, state read fails after a warm cache: the
-        // non-authoritative cached snapshot must not be painted.
+        // non-authoritative cached snapshot must not be painted, but the
+        // span keeps the baseline accent.
         transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
         transport.respond(200, lookupBatchBody(listOf(0)))
-        val warm = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        val warm = highlighter.highlightsForSpans(
+            SourceLangId.JA, spans, defaultColor = defaultAccent,
+        )
         assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), warm.colors)
         assertTrue(warm.isCurrent())
 
         val callsBefore = transport.calls.size
         transport.respond(500, """{"error":"down"}""")
-        val failed = highlighter.highlightsForSpans(SourceLangId.JA, spans)
-        assertTrue(failed.colors.isEmpty())
+        val failed = highlighter.highlightsForSpans(
+            SourceLangId.JA, spans, defaultColor = defaultAccent,
+        )
+        assertEquals(mapOf(0..1 to defaultAccent), failed.colors)
         assertEquals(1, transport.calls.size - callsBefore)
-        assertFalse(failed.isCurrent())
+        assertTrue(failed.isCurrent())
     }
 
     @Test fun `span highlight result stops being current on toggle off or account rotation`() = runBlocking {
@@ -757,7 +788,7 @@ class JitenOverlayHighlighterTest {
         transport.respondDelayed(200, lookupBatchBody(listOf(0)), gate) { entered.complete(Unit) }
 
         val pending = async(Dispatchers.Default) {
-            highlighter.highlightsForSpans(SourceLangId.JA, spans)
+            highlighter.highlightsForSpans(SourceLangId.JA, spans, defaultColor = defaultAccent)
         }
         withTimeout(3000) { entered.await() }
         transport.respond(200, """{"mastered":0}""")
@@ -811,9 +842,116 @@ class JitenOverlayHighlighterTest {
         val result = highlighter.highlightsForSpans(
             SourceLangId.JA,
             listOf(tapSpan(0..1, "食べる", "たべる")),
+            defaultColor = defaultAccent,
         )
         assertTrue(result.colors.isEmpty())
         assertEquals(0, lookups)
         assertTrue(transport.calls.isEmpty())
+    }
+
+    @Test fun `same tokens get the same Jiten state colors in boxes and source text`() = runBlocking {
+        configureKey()
+        val words = listOf(
+            Triple("新語", "しんご", 3L),
+            Triple("学習", "がくしゅう", 4L),
+            Triple("期限", "きげん", 5L),
+            Triple("禁止", "きんし", 6L),
+            Triple("習得", "しゅうとく", 7L),
+        )
+        val entries = words.associate { (w, r, id) -> w to entry(id, w, r) }
+        val highlighter = highlighter { word, _ ->
+            entries[word]?.let { DictionaryResponse(listOf(it)) }
+        }
+        val tokens = words.map { (w, r, _) -> TokenSpan(w, w, r) }
+        val resolved = resolvedBody(
+            *words.map { (w, r, id) -> resolvedRow(id.toInt(), w, r, 0) }.toTypedArray(),
+        )
+        val states = lookupBatchBody(
+            listOf(0), // New
+            listOf(1), // Learning
+            listOf(4), // Due
+            listOf(3), // Blacklisted
+            listOf(5), // Mastered (neutral -> default accent)
+        )
+
+        transport.respond(200, resolved)
+        transport.respond(200, states)
+        val boxes = highlighter.highlights(SourceLangId.JA, listOf(line()), listOf(tokens))
+        assertEquals(
+            mapOf(
+                (0 to 0) to JITEN_COLOR_NEW,
+                (0 to 1) to JITEN_COLOR_LEARNING,
+                (0 to 2) to JITEN_COLOR_DUE,
+                (0 to 3) to JITEN_COLOR_MUTED,
+            ),
+            boxes.colors,
+        )
+        assertNull("neutral/mastered box keeps the default accent", boxes.colors[0 to 4])
+
+        // Same identities, so only the state read runs from the warm cache.
+        transport.respond(200, states)
+        val spans = words.mapIndexed { i, (w, r, _) ->
+            tapSpan((i * 2)..(i * 2 + 1), w, r)
+        }
+        val text = highlighter.highlightsForSpans(
+            SourceLangId.JA,
+            spans,
+            defaultColor = defaultAccent,
+        )
+
+        for (i in 0 until 4) {
+            val boxColor = boxes.colors[0 to i]!!
+            assertEquals("state $i matches between boxes and text", boxColor, text.colors[(i * 2)..(i * 2 + 1)])
+        }
+        assertEquals(
+            "neutral/mastered text uses the default accent",
+            defaultAccent,
+            text.colors[8..9],
+        )
+        assertTrue(text.isCurrent())
+    }
+
+    @Test fun `span identity uses the token reading hint rather than the resolved span reading`() = runBlocking {
+        configureKey()
+        val entry = DictionaryEntry(
+            slug = "食べる",
+            packId = 3,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(
+                Headword("食べる", "たべる"),
+                Headword("食べる", "たべた"),
+            ),
+            senses = emptyList(),
+        )
+        val lookups = mutableListOf<Pair<String, String?>>()
+        val highlighter = highlighter { word, reading ->
+            lookups += word to reading
+            if (word == "食べる") DictionaryResponse(listOf(entry)) else null
+        }
+        val token = TokenSpan("食べた", "食べる", "たべた")
+        // The resolved span reading (たべる) differs from the token's hint
+        // (たべた): lookup and identity must follow the token.
+        val span = SourceWordLookup.TapSpan(0..2, "食べる", "たべる", token)
+        transport.respond(
+            200,
+            resolvedBody(resolvedRow(3, "食べる", "たべた", 0)),
+        )
+        transport.respond(200, lookupBatchBody(listOf(4)))
+
+        val result = highlighter.highlightsForSpans(
+            SourceLangId.JA,
+            listOf(span),
+            defaultColor = defaultAccent,
+        )
+
+        assertEquals(listOf("食べる" to "たべた"), lookups)
+        assertEquals(
+            """{"pairs":[{"word":"食べる","reading":"たべた"}]}""",
+            transport.calls[0].body,
+        )
+        assertEquals("""{"words":[[3,0]]}""", transport.calls[1].body)
+        assertEquals(mapOf(0..2 to JITEN_COLOR_DUE), result.colors)
     }
 }

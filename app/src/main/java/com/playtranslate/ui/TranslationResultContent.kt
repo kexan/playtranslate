@@ -27,6 +27,7 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.TranslationResult
 import com.playtranslate.overlay.OverlayHost
+import com.playtranslate.themeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -692,7 +693,11 @@ class TranslationResultContent(
         if (spans.isEmpty()) return
         if (!host.isAlive) return
         jitenHighlightsJob = host.scope.launch {
-            val result = jitenHighlighter.highlightsForSpans(prefs.sourceLangId, spans)
+            val result = jitenHighlighter.highlightsForSpans(
+                prefs.sourceLangId,
+                spans,
+                defaultColor = ctx.themeColor(R.attr.ptAccent),
+            )
             if (!host.isAlive || generation != jitenHighlightGeneration ||
                 spans !== currentSourceSpans || binder.displayedSourceText() != sourceText
             ) {
