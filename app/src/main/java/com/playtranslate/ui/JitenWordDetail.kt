@@ -26,6 +26,8 @@ import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusAction
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.inJiten
+import com.playtranslate.jiten.jitenInJiten
 import com.playtranslate.jiten.jitenStatusAction
 import com.playtranslate.jiten.jitenStatusKinds
 import com.playtranslate.language.SourceLangId
@@ -43,14 +45,26 @@ data class JitenChips(
     val action: JitenStatusAction = JitenStatusAction.NONE,
     val frequencyRank: Int? = null,
     val inJiten: Boolean = false,
+    val membershipKnown: Boolean = false,
+)
+
+/** Membership reported to the host, carrying the session binding that
+ *  produced the read so the host can reject a stale render. */
+data class JitenWordMembership(
+    val known: Boolean = false,
+    val inJiten: Boolean = false,
+    val session: JitenSession? = null,
 )
 
 /**
  * Resolve the word's Jiten key and load the display chips for [session].
- * Non-cancellation failures propagate to the single cancellation-aware
- * boundary in [JitenWordDetail.attach], which degrades to no chips; the
- * account token is re-checked after every suspending step so an account
- * rotation can never render another account's data.
+ * Membership is always read for a configured identity even when both chip
+ * prefs are off, because the word page gates its save pill on it; the status
+ * and frequency chips themselves stay governed by those prefs. Non-cancellation
+ * failures propagate to the single cancellation-aware boundary in
+ * [JitenWordDetail.attach], which degrades to no chips; the account token is
+ * re-checked after every suspending step so an account rotation can never
+ * render another account's data.
  */
 internal suspend fun loadJitenChips(
     repo: JitenRepository,
@@ -61,24 +75,27 @@ internal suspend fun loadJitenChips(
     if (prefs.jitenApiKey.isBlank() || identity == null) return JitenChips()
     val showStatus = prefs.jitenShowStatus
     val showFrequency = prefs.jitenShowFrequency
-    if (!showStatus && !showFrequency) return JitenChips()
     val key = repo.resolve(session, identity) ?: return JitenChips()
     if (!repo.isAccountCurrent(session)) return JitenChips()
 
+    val snapshot = repo.status(session, key)
+    if (!repo.isAccountCurrent(session)) return JitenChips()
+    // Only a live authoritative lookup (states + decks) proves membership;
+    // cached fallback or a failed/changed-account read leaves it unknown.
+    val membershipKnown = snapshot != null &&
+        snapshot.authoritative &&
+        snapshot.states != null
+    val inJiten = snapshot != null && snapshot.inJiten()
+
     var kinds: List<JitenStatusKind> = emptyList()
     var action = JitenStatusAction.NONE
-    var inJiten = false
     if (showStatus) {
-        val snapshot = repo.status(session, key)
-        if (!repo.isAccountCurrent(session)) return JitenChips()
         kinds = jitenStatusKinds(snapshot?.states, snapshot?.tracked == true)
         action = if (snapshot?.authoritative == true) {
             jitenStatusAction(snapshot.states)
         } else {
             JitenStatusAction.NONE
         }
-        inJiten = snapshot != null &&
-            (snapshot.tracked || snapshot.states?.any { it != 0 } == true)
     }
 
     var rank: Int? = null
@@ -92,6 +109,7 @@ internal suspend fun loadJitenChips(
         action = action,
         frequencyRank = rank,
         inJiten = inJiten,
+        membershipKnown = membershipKnown,
     )
 }
 
@@ -110,7 +128,7 @@ object JitenWordDetail {
         sourceLangId: SourceLangId,
         identity: JitenWordIdentity?,
         repository: JitenRepository = JitenRepository.get(ctx.applicationContext),
-        onInJitenChanged: ((Boolean) -> Unit)? = null,
+        onJitenMembershipChanged: ((JitenWordMembership) -> Unit)? = null,
     ) {
         removeJitenChips(badgeRow)
         if (sourceLangId != SourceLangId.JA || identity == null) return
@@ -188,9 +206,18 @@ object JitenWordDetail {
                                                         jitenStatusKinds(update.states, update.tracked),
                                                         jitenStatusAction(update.states),
                                                     )
-                                                    inJiten = update.tracked ||
-                                                        update.states.any { it != 0 }
-                                                    onInJitenChanged?.invoke(inJiten)
+                                                    inJiten = jitenInJiten(
+                                                        update.states,
+                                                        update.tracked,
+                                                        update.decks,
+                                                    )
+                                                    onJitenMembershipChanged?.invoke(
+                                                        JitenWordMembership(
+                                                            known = chips.membershipKnown,
+                                                            inJiten = inJiten,
+                                                            session = session,
+                                                        ),
+                                                    )
                                                 } else {
                                                     applyStatus(statusKinds, JitenStatusAction.NONE)
                                                 }
@@ -234,7 +261,13 @@ object JitenWordDetail {
 
                     applyStatus(statusKinds, statusAction)
                 }
-                onInJitenChanged?.invoke(chips.inJiten)
+                onJitenMembershipChanged?.invoke(
+                    JitenWordMembership(
+                        known = chips.membershipKnown,
+                        inJiten = chips.inJiten,
+                        session = session,
+                    ),
+                )
 
                 val rank = chips.frequencyRank
                 if (rank != null) {
@@ -259,7 +292,9 @@ object JitenWordDetail {
                         withContext(Dispatchers.Main) {
                             if (isAlive()) {
                                 removeJitenChips(badgeRow)
-                                onInJitenChanged?.invoke(false)
+                                onJitenMembershipChanged?.invoke(
+                                    JitenWordMembership(known = false, inJiten = false, session = null),
+                                )
                             }
                         }
                     }

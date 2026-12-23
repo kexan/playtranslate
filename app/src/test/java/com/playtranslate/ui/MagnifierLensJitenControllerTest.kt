@@ -149,8 +149,8 @@ class MagnifierLensJitenControllerTest {
         readingIndex: Int = 0,
     ) = """{"resolved":[{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":$readingIndex}]}"""
 
-    private fun lookupBody(vararg states: Int) =
-        """{"result":[[${states.joinToString(",")}]]}"""
+    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()) =
+        com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
     private fun startWordLookup() {
         val line = OcrManager.OcrLine(text = "食べる", bounds = Rect(0, 0, 100, 30))
@@ -368,6 +368,64 @@ class MagnifierLensJitenControllerTest {
         awaitControls(addable = false)
         assertEquals(listOf("食べる" to listOf(JitenStatusKind.MASTERED)), stateChanges)
         assertEquals(5, transport.calls.size)
+    }
+
+    @Test
+    fun `post-add static deck membership hides Add and blocks a repeat`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true,"sentenceStored":true}""")
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        startWordLookup()
+        awaitControls(addable = true)
+        val id = jitenRow().id
+        val add = addAction()
+
+        lens.tapRowForTest(id, add)
+        awaitUntil("save success toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_saved_word_with_sentence)
+        }
+        awaitControls(addable = false)
+        assertEquals(listOf("食べる" to listOf(JitenStatusKind.NEW)), stateChanges)
+
+        val addCalls = transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") }
+        assertEquals(1, addCalls)
+        lens.tapRowForTest(id, add)
+        repeat(5) {
+            idle()
+            Thread.sleep(5)
+        }
+        assertEquals(addCalls, transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") })
+        assertTrue(
+            "a static-deck member has no Add action to tap",
+            jitenRow().jiten == currentControls(addable = false),
+        )
+    }
+
+    @Test
+    fun `fresh membership check rejects Add when static deck membership exists`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        startWordLookup()
+        awaitControls(addable = true)
+        val add = addAction()
+
+        lens.tapRowForTest(jitenRow().id, add)
+
+        awaitUntil("rejected add toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_save_failed)
+        }
+        awaitControls(addable = false)
+        assertEquals(
+            0,
+            transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") },
+        )
+        assertEquals(
+            2,
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+        )
     }
 
     @Test

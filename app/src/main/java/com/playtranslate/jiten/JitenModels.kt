@@ -9,11 +9,14 @@ data class JitenKey(val wordId: Int, val readingIndex: Int)
 /** What the app knows about a word's Jiten status. [states] are Jiten
  *  `KnownState` ints, null when the word has not been read authoritatively;
  *  [tracked] comes from the synced tracking set; [authoritative] marks a
- *  per-word authenticated read (a public `[0]` is never trusted). */
+ *  per-word authenticated read (a public `[0]` is never trusted); [decks]
+ *  are the active study-deck ids Jiten reports for the word (a static-deck
+ *  membership can exist without any FSRS state). */
 data class JitenStatusSnapshot(
     val states: List<Int>?,
     val tracked: Boolean,
     val authoritative: Boolean,
+    val decks: List<Int> = emptyList(),
 )
 
 /** Outcome of a Jiten status action. [applied] is true once the set-state
@@ -23,6 +26,14 @@ data class JitenStatusUpdate(
     val applied: Boolean,
     val states: List<Int>?,
     val tracked: Boolean,
+    val decks: List<Int> = emptyList(),
+)
+
+/** One authenticated `reader/lookup-vocabulary` row: the word's known
+ *  states and its active study-deck memberships. */
+data class JitenLookupRow(
+    val states: List<Int>,
+    val decks: List<Int>,
 )
 
 /** FSRS grades for Jiten's `srs/review` endpoint. */
@@ -156,6 +167,7 @@ data class JitenLookupVocabularyRequest(
 @Serializable
 data class JitenLookupVocabularyResponse(
     val result: List<List<Int>> = emptyList(),
+    val decks: List<List<Int>> = emptyList(),
 )
 
 enum class JitenStatusKind {

@@ -249,14 +249,20 @@ class JitenRepository(
                 val seq = fetchedPair?.readSeq
                 if (fetched != null && seq != null && seq > (latestStateReadSeq[key] ?: 0L)) {
                     cache.bindOwner(session.owner)
-                    cache.putStates(session.owner, key, fetched)
+                    cache.putStatesAndDecks(session.owner, key, fetched.states, fetched.decks)
                     latestStateReadSeq[key] = seq
-                    JitenStatusSnapshot(fetched, tracked = tracked(), authoritative = true)
+                    JitenStatusSnapshot(
+                        fetched.states,
+                        tracked = tracked(),
+                        authoritative = true,
+                        decks = fetched.decks,
+                    )
                 } else {
                     JitenStatusSnapshot(
                         cache.states(session.owner, key),
                         tracked = tracked(),
                         authoritative = false,
+                        decks = cache.decks(session.owner, key).orEmpty(),
                     )
                 }
             }
@@ -350,7 +356,7 @@ class JitenRepository(
         resolved.putAll(newlyResolved)
 
         val uniqueKeys = unique.mapNotNull { resolved[it] }.distinct()
-        var fetchedStates: List<List<Int>>? = null
+        var fetchedRows: List<JitenLookupRow>? = null
         var fetchedSeq: Long = 0L
         if (uniqueKeys.isNotEmpty()) {
             val statesResponse = dispatchStateRead(session) {
@@ -359,7 +365,7 @@ class JitenRepository(
             if (statesResponse.isSuccess) {
                 val read = statesResponse.getOrThrow()
                 fetchedSeq = read.readSeq
-                fetchedStates = read.value
+                fetchedRows = read.value
             } else if (statesResponse.exceptionOrNull() is JitenAccountChangedException) {
                 return Result.failure(JitenAccountChangedException())
             }
@@ -370,16 +376,18 @@ class JitenRepository(
                 return@withLock Result.failure(JitenAccountChangedException())
             }
             withContext(Dispatchers.IO) {
-                val fetched = fetchedStates
+                val fetched = fetchedRows
                 val resolvedWrites = LinkedHashMap<String, JitenKey>()
                 for ((identity, key) in newlyResolved) {
                     resolvedWrites[JitenCache.resolveKey(identity)] = key
                 }
                 val stateWrites = LinkedHashMap<JitenKey, List<Int>>()
+                val deckWrites = LinkedHashMap<JitenKey, List<Int>>()
                 if (fetched != null) {
                     uniqueKeys.forEachIndexed { index, key ->
                         if (fetchedSeq > (latestStateReadSeq[key] ?: 0L)) {
-                            stateWrites[key] = fetched[index]
+                            stateWrites[key] = fetched[index].states
+                            deckWrites[key] = fetched[index].decks
                         }
                     }
                 }
@@ -389,6 +397,7 @@ class JitenRepository(
                         session.owner,
                         resolved = resolvedWrites,
                         states = stateWrites,
+                        decks = deckWrites,
                     )
                 }
                 for (key in stateWrites.keys) {
@@ -401,12 +410,18 @@ class JitenRepository(
                     val tracked = hasSynced && cache.isTracked(session.owner, key)
                     val fresh = stateWrites[key]
                     val snapshot = if (fresh != null) {
-                        JitenStatusSnapshot(fresh, tracked = tracked, authoritative = true)
+                        JitenStatusSnapshot(
+                            fresh,
+                            tracked = tracked,
+                            authoritative = true,
+                            decks = deckWrites[key].orEmpty(),
+                        )
                     } else {
                         JitenStatusSnapshot(
                             states = cache.states(session.owner, key),
                             tracked = tracked,
                             authoritative = false,
+                            decks = cache.decks(session.owner, key).orEmpty(),
                         )
                     }
                     result[identity] = JitenResolvedStatus(key, snapshot)
@@ -502,25 +517,29 @@ class JitenRepository(
                         applied = false,
                         states = cache.states(session.owner, key),
                         tracked = tracked(),
+                        decks = cache.decks(session.owner, key).orEmpty(),
                     )
                     return@withContext
                 }
                 val published = liveSeq > (latestStateReadSeq[key] ?: 0L)
                 if (published) {
                     cache.bindOwner(session.owner)
-                    cache.putStates(session.owner, key, live)
+                    cache.putStatesAndDecks(session.owner, key, live.states, live.decks)
                     latestStateReadSeq[key] = liveSeq
                 }
                 // A newer read may have published a different state while this
                 // lookup was in flight. Validate eligibility against that newer
                 // cached state rather than authorizing a write from the older
                 // lookup; with the same cached state the action still proceeds.
-                val effectiveStates = if (published) live else cache.states(session.owner, key)
+                val effectiveStates = if (published) live.states else cache.states(session.owner, key)
+                val effectiveDecks =
+                    if (published) live.decks else cache.decks(session.owner, key).orEmpty()
                 if (effectiveStates == null) {
                     earlyUpdate = JitenStatusUpdate(
                         applied = false,
                         states = null,
                         tracked = tracked(),
+                        decks = effectiveDecks,
                     )
                 } else {
                     val allowed = jitenStatusAction(effectiveStates)
@@ -529,6 +548,7 @@ class JitenRepository(
                             applied = false,
                             states = effectiveStates,
                             tracked = tracked(),
+                            decks = effectiveDecks,
                         )
                     }
                 }
@@ -573,25 +593,36 @@ class JitenRepository(
                 val effectiveFresh = freshPair?.takeIf { it.readSeq > (latestStateReadSeq[key] ?: 0L) }
                 if (effectiveFresh != null) {
                     cache.bindOwner(session.owner)
-                    cache.putStates(session.owner, key, effectiveFresh.value)
+                    cache.putStatesAndDecks(
+                        session.owner,
+                        key,
+                        effectiveFresh.value.states,
+                        effectiveFresh.value.decks,
+                    )
                     latestStateReadSeq[key] = effectiveFresh.readSeq
                 } else if (freshPair == null &&
                     invalidationSeq > 0L &&
                     (latestStateReadSeq[key] ?: 0L) <= invalidationSeq
                 ) {
                     cache.bindOwner(session.owner)
-                    cache.removeStates(session.owner, key)
+                    cache.removeStatesAndDecks(session.owner, key)
                 }
                 val states = when {
-                    effectiveFresh != null -> effectiveFresh.value
+                    effectiveFresh != null -> effectiveFresh.value.states
                     freshPair != null -> cache.states(session.owner, key)
                     else -> null
+                }
+                val decks = when {
+                    effectiveFresh != null -> effectiveFresh.value.decks
+                    freshPair != null -> cache.decks(session.owner, key).orEmpty()
+                    else -> emptyList()
                 }
                 Result.success(
                     JitenStatusUpdate(
                         applied = true,
                         states = states,
                         tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key),
+                        decks = decks,
                     ),
                 )
             }
@@ -655,17 +686,28 @@ class JitenRepository(
                 val effectiveFresh = freshPair?.takeIf { it.readSeq > (latestStateReadSeq[key] ?: 0L) }
                 if (effectiveFresh != null) {
                     cache.bindOwner(session.owner)
-                    cache.putStatesAll(session.owner, mapOf(key to effectiveFresh.value))
+                    cache.putStatesAndDecks(
+                        session.owner,
+                        key,
+                        effectiveFresh.value.states,
+                        effectiveFresh.value.decks,
+                    )
                     latestStateReadSeq[key] = effectiveFresh.readSeq
                 }
                 val tracked = cache.hasSynced(session.owner) && cache.isTracked(session.owner, key)
                 val snapshot = if (effectiveFresh != null) {
-                    JitenStatusSnapshot(effectiveFresh.value, tracked = tracked, authoritative = true)
+                    JitenStatusSnapshot(
+                        effectiveFresh.value.states,
+                        tracked = tracked,
+                        authoritative = true,
+                        decks = effectiveFresh.value.decks,
+                    )
                 } else {
                     JitenStatusSnapshot(
                         states = cache.states(session.owner, key),
                         tracked = tracked,
                         authoritative = false,
+                        decks = cache.decks(session.owner, key).orEmpty(),
                     )
                 }
                 Result.success<JitenStatusSnapshot?>(snapshot)

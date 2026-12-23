@@ -30,26 +30,29 @@ class JitenClient(
     suspend fun fetchTrackedKeys(apiKey: String): List<JitenKey> =
         query(apiKey, "GET", "user/vocabulary/known-ids")
 
-    suspend fun lookupKnownStates(apiKey: String, key: JitenKey): List<Int> =
+    suspend fun lookupKnownStates(apiKey: String, key: JitenKey): JitenLookupRow =
         lookupKnownStatesBatch(apiKey, listOf(key)).single()
 
-    /** Batch authoritative known-state read. Exactly one result row must answer
-     *  every requested key in order; a missing/extra row is an incomplete or
-     *  misaligned response, never an authoritative empty state. */
-    suspend fun lookupKnownStatesBatch(apiKey: String, keys: List<JitenKey>): List<List<Int>> {
+    /** Batch authoritative known-state read. Exactly one result row and one
+     *  deck-membership row must answer every requested key in order; a
+     *  missing/extra row is an incomplete or misaligned response, never an
+     *  authoritative empty state/membership. */
+    suspend fun lookupKnownStatesBatch(apiKey: String, keys: List<JitenKey>): List<JitenLookupRow> {
         if (keys.isEmpty()) return emptyList()
         val payload = json.encodeToString(
             JitenLookupVocabularyRequest(keys.map { listOf(it.wordId, it.readingIndex) }),
         )
         val response = request(apiKey, "POST", "reader/lookup-vocabulary", payload)
         val decoded: JitenLookupVocabularyResponse = decode(response)
-        if (decoded.result.size != keys.size) {
+        if (decoded.result.size != keys.size || decoded.decks.size != keys.size) {
             throw JitenApiException(
                 response.code,
                 "Jiten lookup response was incomplete (HTTP ${response.code})",
             )
         }
-        return decoded.result
+        return keys.indices.map { index ->
+            JitenLookupRow(decoded.result[index], decoded.decks[index])
+        }
     }
 
     suspend fun fetchFrequency(apiKey: String, key: JitenKey): JitenFrequency =

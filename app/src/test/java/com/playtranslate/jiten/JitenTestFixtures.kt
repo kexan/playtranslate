@@ -3,6 +3,19 @@ package com.playtranslate.jiten
 import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.CopyOnWriteArrayList
 
+fun jitenLookupBody(
+    states: List<Int> = listOf(0),
+    decks: List<Int> = emptyList(),
+): String =
+    """{"result":[[${states.joinToString(",")}]],"decks":[[${decks.joinToString(",")}]]}"""
+
+fun jitenLookupBatchBody(
+    rows: List<List<Int>>,
+    decks: List<List<Int>> = rows.map { emptyList() },
+): String =
+    """{"result":[${rows.joinToString(",") { row -> "[${row.joinToString(",")}]" }}],""" +
+        """"decks":[${decks.joinToString(",") { row -> "[${row.joinToString(",")}]" }}]}"""
+
 class RecordingTransport : JitenTransport {
     data class Call(val method: String, val url: String, val headers: Map<String, String>, val body: String?)
     /** Thread-safe and snapshot-iterable: transports may append from a

@@ -38,6 +38,7 @@ class JitenCache(
         val tracked: List<JitenKey> = emptyList(),
         val resolved: Map<String, JitenKey> = emptyMap(),
         val states: Map<String, List<Int>> = emptyMap(),
+        val decks: Map<String, List<Int>> = emptyMap(),
         val frequencies: Map<String, JitenFrequencyCache> = emptyMap(),
         val lastSyncAt: Long = 0L,
     )
@@ -49,6 +50,7 @@ class JitenCache(
     private var trackedSet: LinkedHashSet<JitenKey> = LinkedHashSet()
     private var resolvedMap: MutableMap<String, JitenKey> = HashMap()
     private var statesMap: MutableMap<JitenKey, List<Int>> = HashMap()
+    private var decksMap: MutableMap<JitenKey, List<Int>> = HashMap()
     private var frequenciesMap: MutableMap<JitenKey, JitenFrequencyCache> = HashMap()
     private var lastSyncAt = 0L
     /** True when memory has changes not yet written to the cache file. */
@@ -106,6 +108,9 @@ class JitenCache(
     fun states(owner: String, key: JitenKey): List<Int>? =
         withRead<List<Int>?>(owner, null) { statesMap[key] }
 
+    fun decks(owner: String, key: JitenKey): List<Int>? =
+        withRead<List<Int>?>(owner, null) { decksMap[key] }
+
     fun frequency(
         owner: String,
         key: JitenKey,
@@ -146,16 +151,42 @@ class JitenCache(
             changed
         }
 
+    fun putStatesAndDecks(owner: String, key: JitenKey, states: List<Int>, decks: List<Int>) =
+        withWrite(owner) {
+            val stateValues = states.toList()
+            val deckValues = decks.toList()
+            var changed = false
+            if (statesMap[key] != stateValues) {
+                statesMap[key] = stateValues
+                changed = true
+            }
+            if (decksMap[key] != deckValues) {
+                decksMap[key] = deckValues
+                changed = true
+            }
+            changed
+        }
+
     fun putStatesAll(owner: String, entries: Map<JitenKey, List<Int>>) {
         putResolvedAndStates(owner, states = entries)
     }
 
-    /** Apply any number of resolved-key and state-cache updates as one
-     *  owner-scoped mutation with at most one persistence attempt. */
+    fun putDecks(owner: String, key: JitenKey, decks: List<Int>) =
+        withWrite(owner) {
+            val values = decks.toList()
+            val changed = decksMap[key] != values
+            decksMap[key] = values
+            changed
+        }
+
+    /** Apply any number of resolved-key, state-cache and deck-membership
+     *  updates as one owner-scoped mutation with at most one persistence
+     *  attempt. */
     fun putResolvedAndStates(
         owner: String,
         resolved: Map<String, JitenKey> = emptyMap(),
         states: Map<JitenKey, List<Int>> = emptyMap(),
+        decks: Map<JitenKey, List<Int>> = emptyMap(),
     ) = withWrite(owner) {
         var changed = false
         for ((cacheKey, key) in resolved) {
@@ -171,12 +202,26 @@ class JitenCache(
                 changed = true
             }
         }
+        for ((key, values) in decks) {
+            val copy = values.toList()
+            if (decksMap[key] != copy) {
+                decksMap[key] = copy
+                changed = true
+            }
+        }
         changed
     }
 
     fun removeStates(owner: String, key: JitenKey) =
         withWrite(owner) {
             statesMap.remove(key) != null
+        }
+
+    fun removeStatesAndDecks(owner: String, key: JitenKey) =
+        withWrite(owner) {
+            val statesRemoved = statesMap.remove(key) != null
+            val decksRemoved = decksMap.remove(key) != null
+            statesRemoved || decksRemoved
         }
 
     fun putFrequency(owner: String, key: JitenKey, frequency: JitenFrequencyCache) =
@@ -211,6 +256,7 @@ class JitenCache(
         trackedSet = LinkedHashSet()
         resolvedMap = HashMap()
         statesMap = HashMap()
+        decksMap = HashMap()
         frequenciesMap = HashMap()
         lastSyncAt = 0L
         dirty = false
@@ -221,12 +267,17 @@ class JitenCache(
         loaded = true
         resetLocked()
         val dto = loadFileLocked() ?: return
-        if (dto.version != 1) return
+        // Version 1 predates deck-membership caching; accept it and default
+        // every word to no cached deck memberships.
+        if (dto.version !in 1..CURRENT_VERSION) return
         boundOwner = dto.owner.takeIf { it.isNotEmpty() }
         trackedSet = LinkedHashSet(dto.tracked)
         resolvedMap = dto.resolved.toMutableMap()
         for ((token, values) in dto.states) {
             parseKey(token)?.let { statesMap[it] = values.toList() }
+        }
+        for ((token, values) in dto.decks) {
+            parseKey(token)?.let { decksMap[it] = values.toList() }
         }
         for ((token, value) in dto.frequencies) {
             parseKey(token)?.let { frequenciesMap[it] = value }
@@ -251,11 +302,12 @@ class JitenCache(
     private fun persistLocked(): Boolean {
         try {
             val dto = JitenCacheFile(
-                version = 1,
+                version = CURRENT_VERSION,
                 owner = boundOwner.orEmpty(),
                 tracked = trackedSet.toList(),
                 resolved = resolvedMap.toMap(),
                 states = statesMap.entries.associate { (key, values) -> keyToken(key) to values },
+                decks = decksMap.entries.associate { (key, values) -> keyToken(key) to values },
                 frequencies = frequenciesMap.entries.associate { (key, value) -> keyToken(key) to value },
                 lastSyncAt = lastSyncAt,
             )
@@ -290,6 +342,8 @@ class JitenCache(
     }
 
     companion object {
+        private const val CURRENT_VERSION = 2
+
         /** Cache key for a Jiten resolver identity (the sent fields only; the
          *  display surface is not part of the resolved word). */
         fun resolveKey(identity: JitenWordIdentity): String =

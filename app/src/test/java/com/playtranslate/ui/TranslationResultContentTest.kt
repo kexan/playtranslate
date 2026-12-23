@@ -1560,7 +1560,8 @@ class TranslationResultContentTest {
         """{"resolved":[${rows.joinToString(",")}]}"""
 
     private fun jitenStatesBody(vararg states: List<Int>) =
-        """{"result":[${states.joinToString(",") { "[${it.joinToString(",")}]" }}]}"""
+        """{"result":[${states.joinToString(",") { "[${it.joinToString(",")}]" }}],""" +
+            """"decks":[${states.joinToString(",") { "[]" }}]}"""
 
     private fun jitenAnalyzed(text: String, vararg tokens: TokenSpan) =
         WordLookupsState.Analyzed(

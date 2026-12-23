@@ -201,8 +201,8 @@ class SourceTextLensJitenTest {
         readingIndex: Int = 0,
     ) = """{"resolved":[{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":$readingIndex}]}"""
 
-    private fun lookupBody(vararg states: Int) =
-        """{"result":[[${states.joinToString(",")}]]}"""
+    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()) =
+        com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
     private fun showingLens(): MagnifierLens? =
         SourceTextLens::class.java.getDeclaredField("lens").apply { isAccessible = true }

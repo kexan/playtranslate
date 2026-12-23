@@ -13,6 +13,7 @@ import com.playtranslate.language.SourceLangId
 import com.playtranslate.ui.FlowLayout
 import com.playtranslate.ui.JitenChips
 import com.playtranslate.ui.JitenWordDetail
+import com.playtranslate.ui.JitenWordMembership
 import com.playtranslate.ui.loadJitenChips
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -93,8 +94,8 @@ class JitenChipsTest {
     private fun resolvedBody(wordId: Int, word: String, reading: String, readingIndex: Int): String =
         """{"resolved":[{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":$readingIndex}]}"""
 
-    private fun lookupBody(vararg states: Int): String =
-        """{"result":[[${states.joinToString(",")}]]}"""
+    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()): String =
+        jitenLookupBody(states.toList(), decks)
 
     private fun frequencyBody(rank: Int): String =
         """{"global":{"rank":$rank,"percentage":0.12,"amount":7}}"""
@@ -119,6 +120,7 @@ class JitenChipsTest {
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(42, chips.frequencyRank)
         assertTrue(chips.inJiten)
+        assertTrue(chips.membershipKnown)
     }
 
     @Test
@@ -134,14 +136,16 @@ class JitenChipsTest {
         assertEquals(listOf(JitenStatusKind.NEW), chips.status)
         assertEquals(JitenStatusAction.MASTER, chips.action)
         assertFalse(chips.inJiten)
+        assertTrue(chips.membershipKnown)
     }
 
     @Test
-    fun `show status off skips status but still loads frequency`() = runBlocking {
+    fun `show status off skips status display but still loads membership and frequency`() = runBlocking {
         configure()
         prefs.jitenShowStatus = false
         val session = repo.session()!!
         transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0))
         transport.respond(200, frequencyBody(42))
 
         val chips = loadJitenChips(repo, session, prefs, identity)
@@ -151,20 +155,80 @@ class JitenChipsTest {
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(42, chips.frequencyRank)
         assertFalse(chips.inJiten)
-        assertTrue(transport.calls.none { it.url.endsWith("/reader/lookup-vocabulary") })
+        assertTrue(chips.membershipKnown)
+        assertEquals(1, transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") })
     }
 
     @Test
-    fun `both display flags off returns empty without network`() = runBlocking {
+    fun `both display flags off still loads membership without rendering chips`() = runBlocking {
         configure()
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
         val session = repo.session()!!
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
 
         val chips = loadJitenChips(repo, session, prefs, identity)
 
-        assertEquals(JitenChips(), chips)
-        assertTrue(transport.calls.isEmpty())
+        assertEquals(key, chips.key)
+        assertEquals(emptyList<JitenStatusKind>(), chips.status)
+        assertEquals(JitenStatusAction.NONE, chips.action)
+        assertNull(chips.frequencyRank)
+        assertTrue("static deck membership counts as in Jiten", chips.inJiten)
+        assertTrue(chips.membershipKnown)
+        assertEquals(2, transport.calls.size)
+    }
+
+    @Test
+    fun `failed lookup with display flags off leaves membership unknown`() = runBlocking {
+        configure()
+        prefs.jitenShowStatus = false
+        prefs.jitenShowFrequency = false
+        val session = repo.session()!!
+        seedResolved(session)
+        transport.respond(503, """{}""")
+
+        val chips = loadJitenChips(repo, session, prefs, identity)
+
+        assertEquals(key, chips.key)
+        assertEquals(emptyList<JitenStatusKind>(), chips.status)
+        assertFalse(chips.inJiten)
+        assertFalse(chips.membershipKnown)
+    }
+
+    @Test
+    fun `attach reports membership and session binding when display flags are off`() {
+        configure()
+        prefs.jitenShowStatus = false
+        prefs.jitenShowFrequency = false
+        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val updates = mutableListOf<JitenWordMembership>()
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+                onJitenMembershipChanged = { updates += it },
+            )
+            awaitUntil("membership callback") { updates.isNotEmpty() }
+            val update = updates.single()
+            assertTrue(update.known)
+            assertTrue(update.inJiten)
+            assertEquals(repo.currentAccountGeneration(), update.session?.generation)
+            assertEquals(9, update.session?.deckId)
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test
@@ -236,6 +300,7 @@ class JitenChipsTest {
         assertEquals(JitenStatusAction.NONE, tracked.action)
         assertNull(tracked.frequencyRank)
         assertTrue(tracked.inJiten)
+        assertFalse("failed lookup leaves membership unknown", tracked.membershipKnown)
 
         cache.replaceTracked(session.owner, emptyList(), now)
         transport.respond(503, """{}""")
@@ -245,6 +310,7 @@ class JitenChipsTest {
         assertEquals(emptyList<JitenStatusKind>(), untracked.status)
         assertEquals(JitenStatusAction.NONE, untracked.action)
         assertFalse(untracked.inJiten)
+        assertFalse(untracked.membershipKnown)
     }
 
     @Test
@@ -263,6 +329,7 @@ class JitenChipsTest {
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(listOf(1), cache.states(session.owner, key))
         assertTrue(chips.inJiten)
+        assertFalse("fallback is not authoritative membership", chips.membershipKnown)
     }
 
     @Test
@@ -281,6 +348,7 @@ class JitenChipsTest {
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(listOf(1), cache.states(session.owner, key))
         assertTrue(chips.inJiten)
+        assertFalse(chips.membershipKnown)
     }
 
     @Test

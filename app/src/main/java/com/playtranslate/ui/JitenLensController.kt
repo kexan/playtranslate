@@ -13,6 +13,7 @@ import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.inJiten
 import com.playtranslate.jiten.jitenStatusKinds
 import com.playtranslate.jiten.saveWordToJiten
 import com.playtranslate.language.SourceLangId
@@ -231,10 +232,8 @@ internal class JitenLensController(
     private fun jitenVersionOf(identity: JitenWordIdentity): Long =
         jitenIdentityVersions[identity] ?: 0L
 
-    private fun jitenInJiten(status: JitenResolvedStatus): Boolean {
-        val snapshot = status.snapshot
-        return snapshot.tracked || snapshot.states?.any { it != 0 } == true
-    }
+    private fun jitenInJiten(status: JitenResolvedStatus): Boolean =
+        status.snapshot.inJiten()
 
     /** True only when an authoritative status read proves the word is not
      *  in Jiten; a non-authoritative fallback or absent states is unknown and

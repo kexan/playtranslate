@@ -74,8 +74,11 @@ class JitenClientTest {
         transport.respond(200, """{"global":{"rank":42,"percentage":0.12,"amount":7}}""")
         assertEquals(42, client.fetchFrequency("ak_test", JitenKey(123, 0)).global.rank)
 
-        transport.respond(200, """{"result":[[1,5]],"decks":[[]],"leeches":[false]}""")
-        assertEquals(listOf(1, 5), client.lookupKnownStates("ak_test", JitenKey(123, 2)))
+        transport.respond(200, """{"result":[[1,5]],"decks":[[7]],"leeches":[false]}""")
+        assertEquals(
+            JitenLookupRow(listOf(1, 5), listOf(7)),
+            client.lookupKnownStates("ak_test", JitenKey(123, 2)),
+        )
         assertEquals("POST", transport.last.method)
         assertEquals("https://api.jiten.moe/api/reader/lookup-vocabulary", transport.last.url)
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
@@ -156,22 +159,36 @@ class JitenClientTest {
     }
 
     @Test fun `lookupKnownStatesBatch sends all keys and requires one aligned row each`() = runBlocking {
-        transport.respond(200, """{"result":[[1,5],[],[]]}""")
+        transport.respond(200, """{"result":[[1,5],[],[]],"decks":[[7],[],[]]}""")
         val rows = client.lookupKnownStatesBatch(
             "ak_test",
             listOf(JitenKey(10, 0), JitenKey(20, 1), JitenKey(30, 2)),
         )
-        assertEquals(listOf(listOf(1, 5), emptyList<Int>(), emptyList<Int>()), rows)
+        assertEquals(
+            listOf(
+                JitenLookupRow(listOf(1, 5), listOf(7)),
+                JitenLookupRow(emptyList(), emptyList()),
+                JitenLookupRow(emptyList(), emptyList()),
+            ),
+            rows,
+        )
         assertEquals("POST", transport.last.method)
         assertEquals("https://api.jiten.moe/api/reader/lookup-vocabulary", transport.last.url)
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
         assertTrue(transport.last.body!!.contains("\"words\":[[10,0],[20,1],[30,2]]"))
 
         val calls = transport.calls.size
-        assertEquals(emptyList<List<Int>>(), client.lookupKnownStatesBatch("ak_test", emptyList()))
+        assertEquals(emptyList<JitenLookupRow>(), client.lookupKnownStatesBatch("ak_test", emptyList()))
         assertEquals(calls, transport.calls.size)
 
-        for (body in listOf("{}", """{"result":[[1]]}""", """{"result":[[1],[2],[3],[4]]}""")) {
+        for (body in listOf(
+            "{}",
+            """{"result":[[1]]}""",
+            """{"result":[[1],[2],[3],[4]]}""",
+            """{"result":[[1],[2],[3]]}""",
+            """{"result":[[1],[2],[3]],"decks":[[7]]}""",
+            """{"result":[[1],[2],[3]],"decks":[[7],[],[],[]]}""",
+        )) {
             transport.respond(200, body)
             val e = runCatching {
                 client.lookupKnownStatesBatch(
@@ -196,10 +213,20 @@ class JitenClientTest {
     }
 
     @Test fun `lookup requires exactly one result row while accepting an empty inner row`() = runBlocking {
-        transport.respond(200, """{"result":[[]]}""")
-        assertEquals(emptyList<Int>(), client.lookupKnownStates("ak_test", JitenKey(123, 2)))
+        transport.respond(200, """{"result":[[]],"decks":[[]]}""")
+        assertEquals(
+            JitenLookupRow(emptyList(), emptyList()),
+            client.lookupKnownStates("ak_test", JitenKey(123, 2)),
+        )
 
-        for (body in listOf("{}", """{"result":[]}""", """{"result":[[1],[2]]}""")) {
+        for (body in listOf(
+            "{}",
+            """{"result":[]}""",
+            """{"result":[[1],[2]]}""",
+            """{"result":[[]]}""",
+            """{"result":[[]],"decks":[]}""",
+            """{"result":[[]],"decks":[[],[]]}""",
+        )) {
             transport.respond(200, body)
             val e = runCatching {
                 client.lookupKnownStates("ak_test", JitenKey(123, 2))

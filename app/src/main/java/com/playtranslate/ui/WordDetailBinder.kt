@@ -37,6 +37,7 @@ import com.playtranslate.audio.AudioRequest
 import com.playtranslate.audio.PlayOutcome
 import com.playtranslate.audio.PronunciationPlayer
 import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.jitenWordIdentity
 import com.playtranslate.jiten.saveWordToJiten
@@ -472,10 +473,11 @@ class WordDetailBinder(
      *  JMdict pack id. */
     private var pageJitenIdentity: JitenWordIdentity? = null
 
-    /** Whether the current page's word is already in Jiten, per the header
-     *  status chips. Reset for every [bind] and on [release]; the save pill
-     *  stays hidden while true. */
-    private var jitenInJiten: Boolean = false
+    /** Membership reported by the header's Jiten load, with the session
+     *  binding that produced it. Starts unknown for every [bind] and on
+     *  [release]; the save pill is visible only for an authoritative not-in-
+     *  Jiten answer whose binding is still current. */
+    private var jitenMembership: JitenWordMembership = JitenWordMembership()
 
     /** The reading the opener showed ([Args.reading], e.g. 明日 → あす):
      *  bolds the matching reading row and picks the Anki and one-tap
@@ -526,7 +528,7 @@ class WordDetailBinder(
         moreExamplesBody = null
         bigHeadwordView = null
         headerBadgeFlow = null
-        jitenInJiten = false
+        jitenMembership = JitenWordMembership()
         releaseDefinitions()
         releaseSectionLists()
         explain?.release()
@@ -556,13 +558,23 @@ class WordDetailBinder(
         }
     }
 
-    /** Whether the page should offer the Jiten save pill right now: configured
-     *  and the word is not already known to be in Jiten. */
+    /** Whether the page should offer the Jiten save pill right now:
+     *  configured, membership authoritatively known not-in-Jiten, and the
+     *  session binding that produced that read still current. */
     private fun jitenSaveEligible(
         prefs: Prefs,
         sourceLangId: SourceLangId,
         identity: JitenWordIdentity?,
-    ): Boolean = !jitenInJiten && jitenSaveConfigured(prefs, sourceLangId, identity)
+        membership: JitenWordMembership,
+        repo: JitenRepository?,
+    ): Boolean {
+        if (!jitenSaveConfigured(prefs, sourceLangId, identity)) return false
+        if (!membership.known || membership.inJiten) return false
+        val session = membership.session ?: return false
+        if (repo == null) return false
+        return session.generation == repo.currentAccountGeneration() &&
+            session.deckRevision == repo.currentDeckRevision()
+    }
 
     /** The lens for a word tapped in the Definitions card's text; null
      *  before the card is built and where the host gives it no window. */
@@ -611,7 +623,7 @@ class WordDetailBinder(
         this.args = args
         val pageArgs = args
         pageJitenIdentity = null
-        jitenInJiten = false
+        jitenMembership = JitenWordMembership()
         // [word] is what the page shows and saves (the header seed, the Anki
         // card's word); [lookupForm] is what it resolves and selects with.
         val word = args.word
@@ -647,18 +659,23 @@ class WordDetailBinder(
         val sourceLangId = prefs.sourceLangId
         val targetLangCode = prefs.targetLang
 
-        // Jiten save-pill state for this bind. The header status chips report
-        // whether the word is already in Jiten asynchronously; the pill starts
-        // as the existing configured page did and follows that report.
+        // Jiten save-pill state for this bind. The header Jiten load reports
+        // authoritative membership asynchronously; the pill stays hidden until
+        // that answer is not-in-Jiten and its session binding is still current.
         var jitenPill: JitenSavePill? = null
         var jitenSaving = false
         var jitenBaseBottomPadding = 0
         var jitenTwoPillsBottomPadding = 0
         var jitenPillIdentity: JitenWordIdentity? = null
+        var jitenRepo: JitenRepository? = null
 
         fun renderJitenSavePill() {
             val pill = jitenPill ?: return
-            if (ui.isAlive && jitenSaveEligible(prefs, sourceLangId, jitenPillIdentity)) {
+            if (ui.isAlive &&
+                jitenSaveEligible(
+                    prefs, sourceLangId, jitenPillIdentity, jitenMembership, jitenRepo,
+                )
+            ) {
                 btnAddJiten.isVisible = true
                 content.setPadding(
                     content.paddingLeft,
@@ -862,8 +879,8 @@ class WordDetailBinder(
                 content, entries, engine, sourceLangId, defResult, initialTranslations,
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
                 pageArgs, pageJitenIdentity,
-                onInJitenChanged = { inJiten ->
-                    jitenInJiten = inJiten
+                onJitenMembershipChanged = { membership ->
+                    jitenMembership = membership
                     renderJitenSavePill()
                 },
             )
@@ -894,27 +911,73 @@ class WordDetailBinder(
                         ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance)
                     val pill = JitenSavePill(btnAddJiten)
                     jitenPill = pill
-                    renderJitenSavePill()
                     val repo = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext)
+                    jitenRepo = repo
+                    renderJitenSavePill()
                     btnAddJiten.setOnClickListener {
-                        if (jitenInJiten || !btnAddJiten.isEnabled || jitenSaving) {
+                        if (jitenSaving || !btnAddJiten.isEnabled) {
                             return@setOnClickListener
                         }
+                        val membership = jitenMembership
+                        if (!ui.isAlive || !jitenSaveEligible(
+                                prefs, sourceLangId, jitenPillIdentity, membership, repo,
+                            )
+                        ) {
+                            jitenMembership = JitenWordMembership()
+                            renderJitenSavePill()
+                            return@setOnClickListener
+                        }
+                        // Capture the exact session/deck binding rendered for
+                        // this eligible pill, and the sentence, synchronously
+                        // on main; never resolve a fresh session inside the
+                        // coroutine.
+                        val boundSession = membership.session ?: run {
+                            jitenMembership = JitenWordMembership()
+                            renderJitenSavePill()
+                            return@setOnClickListener
+                        }
+                        val sentence = ankiSentence().original
                         jitenSaving = true
                         pill.setLoading(true)
                         scope.launch {
                             try {
-                                val session = repo.session() ?: return@launch
+                                val stillBound =
+                                    boundSession.generation == repo.currentAccountGeneration() &&
+                                        boundSession.deckRevision == repo.currentDeckRevision() &&
+                                        repo.isAccountCurrent(boundSession) &&
+                                        repo.isDeckCurrent(boundSession)
+                                if (!stillBound) {
+                                    withContext(Dispatchers.Main) {
+                                        if (ui.isAlive) {
+                                            jitenMembership = JitenWordMembership()
+                                            renderJitenSavePill()
+                                        }
+                                    }
+                                    return@launch
+                                }
                                 val saved = saveWordToJiten(
-                                    repo, session, jitenIdentity, ankiSentence().original,
+                                    repo, boundSession, jitenIdentity, sentence,
                                 )
                                 withContext(Dispatchers.Main) {
-                                    if (ui.isAlive && repo.isDeckCurrent(session)) {
-                                        Toast.makeText(
-                                            ctx,
-                                            jitenSaveOutcomeRes(saved),
-                                            Toast.LENGTH_SHORT,
-                                        ).show()
+                                    if (ui.isAlive) {
+                                        if (repo.currentAccountGeneration() ==
+                                            boundSession.generation &&
+                                            saved is JitenSaveOutcome.Added
+                                        ) {
+                                            jitenMembership = JitenWordMembership(
+                                                known = true,
+                                                inJiten = true,
+                                                session = boundSession,
+                                            )
+                                        }
+                                        if (repo.isDeckCurrent(boundSession)) {
+                                            Toast.makeText(
+                                                ctx,
+                                                jitenSaveOutcomeRes(saved),
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                        renderJitenSavePill()
                                     }
                                 }
                             } catch (e: CancellationException) {
@@ -932,19 +995,23 @@ class WordDetailBinder(
                     }
                     // Account/deck changes or disconnects invalidate the save
                     // pill rendered for the old session: clear it even while a
-                    // save is in flight, and refresh it when eligible again.
-                    // An account generation change also drops membership read
-                    // for the previous account; a deck-only change keeps it.
+                    // save is in flight. Membership must be re-read before a
+                    // pill can appear again under the new binding.
                     var observedAccountGeneration = repo.currentAccountGeneration()
+                    var observedDeckRevision = repo.currentDeckRevision()
                     scope.launch {
                         try {
                             merge(repo.accountChanges, repo.deckChanges).collect {
                                 withContext(Dispatchers.Main) {
                                     if (!ui.isAlive) return@withContext
                                     val generation = repo.currentAccountGeneration()
-                                    if (generation != observedAccountGeneration) {
+                                    val deckRevision = repo.currentDeckRevision()
+                                    if (generation != observedAccountGeneration ||
+                                        deckRevision != observedDeckRevision
+                                    ) {
                                         observedAccountGeneration = generation
-                                        jitenInJiten = false
+                                        observedDeckRevision = deckRevision
+                                        jitenMembership = JitenWordMembership()
                                     }
                                     renderJitenSavePill()
                                 }
@@ -1387,7 +1454,7 @@ class WordDetailBinder(
         lookupForm: String,
         pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
-        onInJitenChanged: (Boolean) -> Unit,
+        onJitenMembershipChanged: (JitenWordMembership) -> Unit,
     ): LinearLayout {
         // [primary] is the first entry. Header / Anki / character-breakdown
         // sections are word-level, so they pull from primary even when the
@@ -1397,7 +1464,7 @@ class WordDetailBinder(
         // ── Header block: headword + reading + badges ─────────────────────
         addHeaderBlock(
             content, primary, sourceLangId, display, inflectedForms, pageArgs, jitenIdentity,
-            onInJitenChanged,
+            onJitenMembershipChanged,
         )
 
         // ── Definitions group ─────────────────────────────────────────────
@@ -1930,7 +1997,7 @@ class WordDetailBinder(
         inflectedForms: List<InflectedForm>,
         pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
-        onInJitenChanged: (Boolean) -> Unit,
+        onJitenMembershipChanged: (JitenWordMembership) -> Unit,
     ) {
         val written = display.written
         val readingRows = entry.orderedReadingRows(pageArgs.reading)
@@ -2075,7 +2142,7 @@ class WordDetailBinder(
                 sourceLangId = sourceLangId,
                 identity = jitenIdentity,
                 repository = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext),
-                onInJitenChanged = onInJitenChanged,
+                onJitenMembershipChanged = onJitenMembershipChanged,
             )
         }
 

@@ -56,6 +56,17 @@ fun jitenStatusKinds(states: List<Int>?, tracked: Boolean): List<JitenStatusKind
     return result
 }
 
+/** Whether a word is already a member of Jiten for this account: tracked,
+ *  present in an active study deck (including static decks with no FSRS
+ *  card), or carrying any non-New state. */
+fun jitenInJiten(
+    states: List<Int>?,
+    tracked: Boolean,
+    decks: List<Int> = emptyList(),
+): Boolean = tracked || decks.isNotEmpty() || states?.any { it != 0 } == true
+
+fun JitenStatusSnapshot.inJiten(): Boolean = jitenInJiten(states, tracked, decks)
+
 fun jitenStatusAction(states: List<Int>?): JitenStatusAction {
     if (states == null) return JitenStatusAction.NONE
     // Only known Jiten KnownState codes are actionable. An unknown code means

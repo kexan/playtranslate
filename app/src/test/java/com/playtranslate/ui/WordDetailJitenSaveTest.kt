@@ -39,6 +39,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -97,6 +98,9 @@ class WordDetailJitenSaveTest {
         const val RESOLVED = """{"resolved":[{"word":"食べる","reading":"たべる","wordId":3,"readingIndex":0}]}"""
         const val ADDED = """{"success":true,"sentenceStored":null}"""
     }
+
+    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()): String =
+        com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
     private class FakeEngine : SourceLanguageEngine {
         override val profile = SourceLanguageProfiles[SourceLangId.JA]
@@ -196,6 +200,13 @@ class WordDetailJitenSaveTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
+    private fun settle() {
+        repeat(20) {
+            Thread.sleep(5)
+            idle()
+        }
+    }
+
     private fun awaitUntil(what: String, done: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000
         while (true) {
@@ -249,12 +260,13 @@ class WordDetailJitenSaveTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
         jitenPill.performClick()
         awaitUntil("add request in flight") { entered.isCompleted }
-        assertEquals(2, transport.calls.size)
+        assertEquals(3, transport.calls.size)
         assertTrue("save request targets the deck", transport.calls.last().url.endsWith("/srs/study-decks/9/words"))
         assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
 
@@ -279,7 +291,7 @@ class WordDetailJitenSaveTest {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[0]]}""")
+        transport.respond(200, lookupBody(0))
         openWord("食べる")
         awaitUntil("status chip is on screen") {
             root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null
@@ -301,7 +313,7 @@ class WordDetailJitenSaveTest {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[5]]}""")
+        transport.respond(200, lookupBody(5))
         bindWord("食べる")
 
         awaitUntil("mastered status renders and hides the save pill") {
@@ -323,7 +335,7 @@ class WordDetailJitenSaveTest {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[0]]}""")
+        transport.respond(200, lookupBody(0))
         bindWord("食べる")
 
         awaitUntil("new status renders and keeps the save pill") {
@@ -347,7 +359,7 @@ class WordDetailJitenSaveTest {
         cache.bindOwner(session.owner)
         cache.replaceTracked(session.owner, listOf(JitenKey(3, 0)), 1000L)
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[0]]}""")
+        transport.respond(200, lookupBody(0))
         bindWord("食べる")
 
         awaitUntil("tracked new word renders New and hides save pill") {
@@ -368,7 +380,7 @@ class WordDetailJitenSaveTest {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[5]]}""")
+        transport.respond(200, lookupBody(5))
         bindWord("食べる")
 
         awaitUntil("mastered status hides the save pill and offers unmaster") {
@@ -381,9 +393,9 @@ class WordDetailJitenSaveTest {
         val statusPill = root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
         val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
 
-        transport.respond(200, """{"result":[[5]]}""")
+        transport.respond(200, lookupBody(5))
         transport.respond(200, "{}")
-        transport.respond(200, """{"result":[[0]]}""")
+        transport.respond(200, lookupBody(0))
         actionPill.performClick()
         awaitUntil("unmaster reveals the save pill") {
             statusPill.text.toString() == "Jiten: New" &&
@@ -430,6 +442,7 @@ class WordDetailJitenSaveTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -442,18 +455,23 @@ class WordDetailJitenSaveTest {
             },
         )
         gate.complete(Unit)
-        awaitUntil("save coroutine restored the pill") { jitenPill.isEnabled }
+        awaitUntil("stale save completion hides the pill") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
+        }
         repeat(5) {
             Thread.sleep(5)
             idle()
         }
 
         assertNull(ShadowToast.getTextOfLatestToast())
-        assertTrue(jitenPill.isEnabled)
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
     }
 
     @Test
-    fun `deck selection after replacement account restores save pill`() {
+    fun `replacement account and deck selection keep save pill hidden without fresh membership`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         openWord("食べる")
         assertTrue(jitenPill.isVisible)
         assertTrue(jitenPill.isEnabled)
@@ -470,18 +488,21 @@ class WordDetailJitenSaveTest {
                 repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
             },
         )
-        awaitUntil("deck selection restores save pill") {
-            jitenPill.isVisible && jitenPill.isEnabled
+        repeat(5) {
+            Thread.sleep(5)
+            idle()
         }
+        assertFalse("membership is unknown under the new account", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
         assertTrue(failures.toString(), failures.isEmpty())
     }
 
     @Test
-    fun `replacement account clears mastered membership so deck selection restores save pill`() {
+    fun `replacement account clears mastered membership and keeps pill hidden after deck selection`() {
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = false
         transport.respond(200, RESOLVED)
-        transport.respond(200, """{"result":[[5]]}""")
+        transport.respond(200, lookupBody(5))
         bindWord("食べる")
 
         awaitUntil("mastered status hides the save pill") {
@@ -503,9 +524,12 @@ class WordDetailJitenSaveTest {
                 repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
             },
         )
-        awaitUntil("deck selection restores save pill after account switch") {
-            jitenPill.isVisible && jitenPill.isEnabled
+        repeat(5) {
+            Thread.sleep(5)
+            idle()
         }
+        assertFalse("no membership read exists for the replacement account", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
         assertTrue(failures.toString(), failures.isEmpty())
     }
 
@@ -514,6 +538,7 @@ class WordDetailJitenSaveTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -532,6 +557,7 @@ class WordDetailJitenSaveTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -551,21 +577,16 @@ class WordDetailJitenSaveTest {
                 repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
             },
         )
-        awaitUntil("deck selection shows save pill still loading") {
-            jitenPill.isVisible &&
-                !jitenPill.isEnabled &&
-                jitenPill.getChildAt(0).visibility != View.VISIBLE &&
-                (0 until jitenPill.childCount).any {
-                    val child = jitenPill.getChildAt(it)
-                    child is ProgressBar && child.isVisible
-                }
+        repeat(5) {
+            Thread.sleep(5)
+            idle()
         }
+        assertFalse("no membership read exists for the replacement account", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
 
         gate.complete(Unit)
-        awaitUntil("stale completion restores normal save pill") {
-            jitenPill.isVisible &&
-                jitenPill.isEnabled &&
-                jitenPill.getChildAt(0).isVisible &&
+        awaitUntil("stale completion clears loading state") {
+            jitenPill.getChildAt(0).isVisible &&
                 (0 until jitenPill.childCount).none {
                     val child = jitenPill.getChildAt(it)
                     child is ProgressBar && child.isVisible
@@ -575,13 +596,193 @@ class WordDetailJitenSaveTest {
             Thread.sleep(5)
             idle()
         }
+        assertFalse("stale completion must not restore the stale pill", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
         assertNull(ShadowToast.getTextOfLatestToast())
         assertTrue(failures.toString(), failures.isEmpty())
     }
 
     @Test
-    fun `current save still shows its success toast and restores the pill`() {
+    fun `status chips off hides pill for a mastered word`() {
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(5))
+        bindWord("食べる")
+        awaitDefinitionsAndAnki()
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertNull(root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `status chips off hides pill for static deck membership with New state`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        bindWord("食べる")
+        awaitDefinitionsAndAnki()
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertNull(root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `status chips off hides pill for a tracked word`() {
+        val session = runBlocking { repo.session()!! }
+        cache.bindOwner(session.owner)
+        cache.replaceTracked(session.owner, listOf(JitenKey(3, 0)), 1000L)
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitDefinitionsAndAnki()
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `pill stays hidden while membership lookup is pending and shows on authoritative New`() {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, RESOLVED)
+        transport.respondDelayed(200, lookupBody(0), gate) { entered.complete(Unit) }
+        bindWord("食べる")
+        awaitUntil("membership lookup in flight") { entered.isCompleted }
+        awaitDefinitionsAndAnki()
+        settle()
+        assertFalse("pill is hidden while membership is unknown", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        gate.complete(Unit)
+        awaitUntil("authoritative New shows the pill") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `pill stays hidden when membership lookup fails even with cached New state`() {
+        val session = runBlocking { repo.session()!! }
+        cache.bindOwner(session.owner)
+        cache.putStates(session.owner, JitenKey(3, 0), listOf(0))
+        transport.respond(200, RESOLVED)
+        transport.respond(503, """{}""")
+        bindWord("食べる")
+        awaitUntil("lookup attempted") {
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") } == 1
+        }
+        awaitDefinitionsAndAnki()
+        settle()
+
+        assertFalse("non-authoritative cache cannot unhide the pill", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `stale rendered pill tap after deck change writes nothing and hides`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        assertTrue(jitenPill.isVisible && jitenPill.isEnabled)
+        val session = runBlocking { repo.session()!! }
+        // Change the deck from a background dispatcher so the Main observer has
+        // not yet repainted the rendered pill; the tap itself must reject the
+        // stale binding rather than saving to the new deck.
+        runBlocking {
+            withContext(Dispatchers.Default) {
+                repo.selectDeck(session, JitenStudyDeck(11, "Other", 2))
+            }
+        }
+        assertTrue("rendered pill is still the stale eligible one", jitenPill.isVisible && jitenPill.isEnabled)
+        val addCalls = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+
+        jitenPill.performClick()
+        idle()
+        settle()
+
+        assertEquals(
+            addCalls,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `account switch while membership lookup is pending leaves pill hidden and writes nothing`() {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, RESOLVED)
+        transport.respondDelayed(200, lookupBody(0), gate) { entered.complete(Unit) }
+        bindWord("食べる")
+        awaitUntil("membership lookup in flight") { entered.isCompleted }
+        awaitDefinitionsAndAnki()
+
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        gate.complete(Unit)
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `unmastering keeps save pill hidden while static deck membership remains`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(5, decks = listOf(9)))
+        bindWord("食べる")
+
+        awaitUntil("mastered decked word hides pill and offers unmaster") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: Mastered" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Unmaster in Jiten" &&
+                !jitenPill.isVisible
+        }
+        val statusPill = root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        transport.respond(200, lookupBody(5, decks = listOf(9)))
+        transport.respond(200, "{}")
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        actionPill.performClick()
+        awaitUntil("status returns to New while remaining in the deck") {
+            statusPill.text.toString() == "Jiten: New" &&
+                actionPill.text.toString() == "Master in Jiten"
+        }
+        settle()
+        assertFalse("deck membership still hides the save pill", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `current save shows its toast and hides the pill once the word is in Jiten`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respond(200, ADDED)
         openWord("食べる")
 
@@ -589,6 +790,14 @@ class WordDetailJitenSaveTest {
         awaitUntil("save success toast") {
             ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_saved_word)
         }
-        awaitUntil("save coroutine restored the pill") { jitenPill.isEnabled }
+        awaitUntil("save completion hides the pill and clears loading") {
+            !jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
     }
 }

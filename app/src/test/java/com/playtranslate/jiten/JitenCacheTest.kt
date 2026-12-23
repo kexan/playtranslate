@@ -45,20 +45,23 @@ class JitenCacheTest {
         val cache = JitenCache(file)
         cache.bindOwner(owner)
         cache.replaceTracked(owner, listOf(JitenKey(9, 0)), 5)
-        cache.putStates(owner, JitenKey(9, 0), listOf(5))
+        cache.putStatesAndDecks(owner, JitenKey(9, 0), listOf(5), listOf(7))
         cache.putFrequency(owner, JitenKey(9, 0), JitenFrequencyCache(12, 0.5, fetchedAtMs = 1000))
         assertFalse(cache.hasSynced("ownerB"))
         assertFalse(cache.isTracked("ownerB", JitenKey(9, 0)))
         assertNull(cache.states("ownerB", JitenKey(9, 0)))
+        assertNull(cache.decks("ownerB", JitenKey(9, 0)))
         assertNull(cache.frequency("ownerB", JitenKey(9, 0), nowMs = 1100, ttlMs = 500))
         assertNull(cache.storedFrequency("ownerB", JitenKey(9, 0)))
         // The wrong-owner read did not delete or mutate ownerA's data.
         assertTrue(cache.hasSynced(owner))
         assertTrue(cache.isTracked(owner, JitenKey(9, 0)))
         assertEquals(listOf(5), cache.states(owner, JitenKey(9, 0)))
+        assertEquals(listOf(7), cache.decks(owner, JitenKey(9, 0)))
         val reloaded = JitenCache(file)
         assertTrue(reloaded.isTracked(owner, JitenKey(9, 0)))
         assertEquals(listOf(5), reloaded.states(owner, JitenKey(9, 0)))
+        assertEquals(listOf(7), reloaded.decks(owner, JitenKey(9, 0)))
         // Only an explicit bind (under the repository lock) may change ownership.
         reloaded.bindOwner("ownerB")
         assertFalse(reloaded.hasSynced(owner))
@@ -77,14 +80,16 @@ class JitenCacheTest {
     @Test fun `states and resolved entries persist and clear`() {
         val cache = JitenCache(file)
         cache.bindOwner(owner)
-        cache.putStates(owner, JitenKey(1, 0), listOf(1, 5))
+        cache.putStatesAndDecks(owner, JitenKey(1, 0), listOf(1, 5), listOf(9, 11))
         val key = JitenCache.resolveKey(JitenWordIdentity(1, "食べる", "たべる", "食べる"))
         cache.putResolved(owner, key, JitenKey(1, 0))
         val again = JitenCache(file)
         assertEquals(listOf(1, 5), again.states(owner, JitenKey(1, 0)))
+        assertEquals(listOf(9, 11), again.decks(owner, JitenKey(1, 0)))
         assertEquals(JitenKey(1, 0), again.resolved(owner, key))
-        again.removeStates(owner, JitenKey(1, 0))
+        again.removeStatesAndDecks(owner, JitenKey(1, 0))
         assertNull(again.states(owner, JitenKey(1, 0)))
+        assertNull(again.decks(owner, JitenKey(1, 0)))
         again.clear()
         assertFalse(again.hasSynced(owner))
         assertFalse(JitenCache(file).hasSynced(owner))
@@ -123,7 +128,7 @@ class JitenCacheTest {
         cache.bindOwner(owner)
         cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 7)
 
-        assertTrue(file.readText().contains("\"version\":1"))
+        assertTrue(file.readText().contains("\"version\":2"))
 
         file.writeText(
             """{"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],"lastSyncAt":7}""",
@@ -131,6 +136,24 @@ class JitenCacheTest {
         val unversioned = JitenCache(file)
         assertFalse(unversioned.hasSynced(owner))
         assertFalse(unversioned.isTracked(owner, JitenKey(1, 0)))
+    }
+
+    @Test fun `version 1 cache keeps states and defaults deck memberships until persisted as version 2`() {
+        file.writeText(
+            """{"version":1,"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],""" +
+                """"resolved":{},"states":{"9:0":[5]},"frequencies":{},"lastSyncAt":7}""",
+        )
+        val old = JitenCache(file)
+        assertTrue(old.hasSynced(owner))
+        assertTrue(old.isTracked(owner, JitenKey(1, 0)))
+        assertEquals(listOf(5), old.states(owner, JitenKey(9, 0)))
+        assertNull(old.decks(owner, JitenKey(9, 0)))
+
+        old.putDecks(owner, JitenKey(9, 0), listOf(7))
+        assertTrue(file.readText().contains("\"version\":2"))
+        val reloaded = JitenCache(file)
+        assertEquals(listOf(5), reloaded.states(owner, JitenKey(9, 0)))
+        assertEquals(listOf(7), reloaded.decks(owner, JitenKey(9, 0)))
     }
 
     @Test fun `persist failure keeps state in memory and does not throw`() {
@@ -157,25 +180,32 @@ class JitenCacheTest {
             owner,
             resolved = mapOf(resolve1 to key1, resolve2 to key2),
             states = mapOf(key1 to listOf(1), key2 to listOf(5, 6)),
+            decks = mapOf(key1 to listOf(7), key2 to emptyList()),
         )
         val reloaded = JitenCache(file)
         assertEquals(key1, reloaded.resolved(owner, resolve1))
         assertEquals(key2, reloaded.resolved(owner, resolve2))
         assertEquals(listOf(1), reloaded.states(owner, key1))
         assertEquals(listOf(5, 6), reloaded.states(owner, key2))
+        assertEquals(listOf(7), reloaded.decks(owner, key1))
+        assertEquals(emptyList<Int>(), reloaded.decks(owner, key2))
 
         cache.putResolvedAndStates(
             "otherOwner",
             resolved = mapOf(resolve1 to JitenKey(9, 9)),
             states = mapOf(key1 to listOf(0)),
+            decks = mapOf(key1 to listOf(99)),
         )
         assertEquals(key1, cache.resolved(owner, resolve1))
         assertEquals(listOf(1), cache.states(owner, key1))
+        assertEquals(listOf(7), cache.decks(owner, key1))
 
         cache.putResolvedAll(owner, mapOf(resolve1 to JitenKey(3, 0)))
         cache.putStatesAll(owner, mapOf(key1 to listOf(4)))
+        cache.putDecks(owner, key1, listOf(8))
         assertEquals(JitenKey(3, 0), cache.resolved(owner, resolve1))
         assertEquals(listOf(4), cache.states(owner, key1))
+        assertEquals(listOf(8), cache.decks(owner, key1))
     }
 
     @Test fun `unchanged write retries persistence after a failed save`() {

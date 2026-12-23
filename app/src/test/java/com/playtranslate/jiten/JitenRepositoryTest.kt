@@ -55,8 +55,8 @@ class JitenRepositoryTest {
     private fun resolvedBody(wordId: Int, word: String, reading: String, readingIndex: Int): String =
         """{"resolved":[{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":$readingIndex}]}"""
 
-    private fun lookupBody(vararg states: Int): String =
-        """{"result":[[${states.joinToString(",")}]]}"""
+    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()): String =
+        jitenLookupBody(states.toList(), decks)
 
     private fun trackedBody(vararg keys: JitenKey): String =
         keys.joinToString(",", "[", "]") { """{"wordId":${it.wordId},"readingIndex":${it.readingIndex}}""" }
@@ -75,7 +75,7 @@ class JitenRepositoryTest {
         """{"resolved":[${rows.joinToString(",")}]}"""
 
     private fun lookupBatchBody(vararg rows: List<Int>): String =
-        """{"result":[${rows.joinToString(",") { row -> "[${row.joinToString(",")}]" }}]}"""
+        jitenLookupBatchBody(rows.toList())
 
     /** A gate that signals when the transport's delayed response starts
      *  awaiting it, i.e. after the call has been recorded and is in flight. */
@@ -593,6 +593,58 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `status resolveStatuses and reviewWord publish and cache deck memberships`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+        val key = JitenKey(5, 0)
+
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        val live = repo.status(session, key)!!
+        assertEquals(listOf(0), live.states)
+        assertEquals(listOf(9), live.decks)
+        assertTrue(live.authoritative)
+        assertEquals(listOf(9), cache.decks(session.owner, key))
+
+        // Fallback refresh failure keeps cached decks as non-authoritative.
+        transport.respond(503, """{}""")
+        val fallback = repo.status(session, key)!!
+        assertEquals(listOf(0), fallback.states)
+        assertEquals(listOf(9), fallback.decks)
+        assertFalse(fallback.authoritative)
+
+        val identity = JitenWordIdentity(12, "食べる", "たべる", "食べる")
+        val identityKey = JitenKey(12, 0)
+        cache.bindOwner(session.owner)
+        cache.putResolved(session.owner, JitenCache.resolveKey(identity), identityKey)
+        transport.respond(
+            200,
+            jitenLookupBatchBody(listOf(listOf(0)), listOf(listOf(9, 11))),
+        )
+        val resolved = repo.resolveStatuses(session, listOf(identity)).getOrThrow()
+        val snapshot = resolved.getValue(identity).snapshot
+        assertEquals(listOf(0), snapshot.states)
+        assertEquals(listOf(9, 11), snapshot.decks)
+        assertTrue(snapshot.authoritative)
+        assertEquals(listOf(9, 11), cache.decks(session.owner, identityKey))
+
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(1, decks = listOf(3)))
+        val reviewed = repo.reviewWord(session, key, JitenReviewRating.GOOD).getOrThrow()!!
+        assertEquals(listOf(1), reviewed.states)
+        assertEquals(listOf(3), reviewed.decks)
+        assertTrue(reviewed.authoritative)
+        assertEquals(listOf(3), cache.decks(session.owner, key))
+
+        transport.respond(200, """{"success":true}""")
+        transport.respond(503, """{}""")
+        val reviewFallback = repo.reviewWord(session, key, JitenReviewRating.AGAIN).getOrThrow()!!
+        assertEquals(listOf(1), reviewFallback.states)
+        assertEquals(listOf(3), reviewFallback.decks)
+        assertFalse(reviewFallback.authoritative)
+    }
+
+    @Test
     fun `owner mismatch isolates cache across rotation and restart`() = runBlocking {
         val identity = JitenWordIdentity(1, "食べる", "たべる", "食べる")
         val key = JitenKey(1, 0)
@@ -922,11 +974,16 @@ class JitenRepositoryTest {
         val setStateCallsBefore = transport.calls.count {
             it.url.endsWith("/srs/set-vocabulary-state")
         }
-        for (body in listOf("{}", """{"result":[]}""", """{"result":[[99]]}""")) {
+        for (body in listOf(
+            "{}",
+            """{"result":[]}""",
+            """{"result":[[99]]}""",
+            """{"result":[[99]],"decks":[[]]}""",
+        )) {
             val key = JitenKey(2, 0)
             val callsBefore = transport.calls.size
             transport.respond(200, body)
-            if (body.contains("99")) {
+            if (body.contains("\"decks\"")) {
                 // Unknown state code is an unchanged result, never a write.
                 val unchanged = repo.setStatusAction(session, key, JitenStatusAction.MASTER)
                     .getOrThrow()
@@ -946,7 +1003,7 @@ class JitenRepositoryTest {
 
         // A valid empty inner row is an authoritative empty state and allows Master.
         val key3 = JitenKey(3, 0)
-        transport.respond(200, """{"result":[[]]}""")
+        transport.respond(200, """{"result":[[]],"decks":[[]]}""")
         transport.respond(200, """{"success":true}""")
         transport.respond(200, lookupBody(5))
         val applied = repo.setStatusAction(session, key3, JitenStatusAction.MASTER).getOrThrow()
