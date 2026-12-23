@@ -354,11 +354,13 @@ internal class WordLookupSession(
             when (checkResult) {
                 JitenUpdateCheck.ALLOWED ->
                     applyJitenHighlightUpdate(surface, kinds, requestVersion)
-                // Toggle/key eligibility turned off: clear shown colors.
+                // Toggle/key eligibility confirmed off: clear shown colors.
                 JitenUpdateCheck.INELIGIBLE -> clearJitenHighlights()
-                // A stale account's update is a no-op: it must not erase or
-                // cancel colors belonging to the current account.
-                JitenUpdateCheck.STALE_SESSION -> return@launch
+                // A stale account's update, or an unreadable eligibility
+                // check, is a no-op: it must not erase or cancel colors
+                // belonging to the current account.
+                JitenUpdateCheck.STALE_SESSION,
+                JitenUpdateCheck.UNKNOWN -> return@launch
             }
         }
     }

@@ -1510,6 +1510,59 @@ class WordLookupSessionTest {
         }
     }
 
+    @Test fun `an unreadable eligibility check preserves B's painted colors and batch`() {
+        val sessionB = JitenSession(2L, "ak_B", "owner_b", 9, 0L)
+        val gate = CompletableDeferred<Unit>()
+        val started = CompletableDeferred<Unit>()
+        var readFails = false
+        val (s, v) = highlightSession(
+            jitenUpdateEligible = { session ->
+                when {
+                    session != sessionB -> JitenUpdateCheck.STALE_SESSION
+                    readFails -> JitenUpdateCheck.UNKNOWN
+                    else -> JitenUpdateCheck.ALLOWED
+                }
+            },
+        ) { _, _ ->
+            started.complete(Unit)
+            gate.await()
+            colors((0 to 0) to JITEN_COLOR_NEW)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("B's batch loader starts") { started.isCompleted }
+
+            // Preference read fails while B's batch is in flight: unknown
+            // eligibility must be a no-op, not clear or cancel B's batch.
+            val epochBefore = s.field<Long>("highlightEpoch")
+            readFails = true
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionB)
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals("unknown check leaves the epoch alone", epochBefore, s.field<Long>("highlightEpoch"))
+
+            gate.complete(Unit)
+            awaitHighlight("B's batch completes and applies") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+
+            // A failed eligibility read after B painted is also a no-op.
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionB)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertEquals(
+                mapOf(0 to JITEN_COLOR_NEW),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+            assertEquals(
+                mapOf((0 to 0) to JITEN_COLOR_NEW),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+            assertEquals("unknown check never invalidated", epochBefore, s.field<Long>("highlightEpoch"))
+        } finally {
+            s.release()
+        }
+    }
+
     @Test fun `old word update while replacement tokenization is pending does not stick to a new word slot`() {
         val tokStarted = CompletableDeferred<Unit>()
         val tokGate = CompletableDeferred<Unit>()

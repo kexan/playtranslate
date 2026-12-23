@@ -50,12 +50,14 @@ internal fun jitenBoxHighlightColor(states: List<Int>?, tracked: Boolean): Int? 
     jitenBoxHighlightColor(jitenStatusKinds(states, tracked))
 
 /** Outcome of validating a per-word highlight update: allowed to paint,
- *  ineligible display (clear), or a stale producing account session (ignore
- *  without touching another account's colors). */
+ *  confirmed ineligible display (clear), stale producing account session,
+ *  or unknown because preferences/account state could not be read. Stale and
+ *  unknown rejections are no-ops and never clear another update's colors. */
 internal enum class JitenUpdateCheck {
     ALLOWED,
     INELIGIBLE,
     STALE_SESSION,
+    UNKNOWN,
 }
 
 /**
@@ -97,17 +99,26 @@ internal class JitenOverlayHighlighter(
 ) {
     private val appContext: Context = context.applicationContext ?: context
 
-    /** JA, a configured key and the status display toggle are all on. */
-    suspend fun isEligible(sourceLangId: SourceLangId): Boolean {
-        if (sourceLangId != SourceLangId.JA) return false
+    private enum class Eligibility { ELIGIBLE, INELIGIBLE, UNKNOWN }
+
+    private suspend fun eligibility(sourceLangId: SourceLangId): Eligibility {
+        if (sourceLangId != SourceLangId.JA) return Eligibility.INELIGIBLE
         return try {
-            prefs.jitenApiKey.isNotBlank() && prefs.jitenShowStatus
+            if (prefs.jitenApiKey.isNotBlank() && prefs.jitenShowStatus) {
+                Eligibility.ELIGIBLE
+            } else {
+                Eligibility.INELIGIBLE
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
-            false
+            Eligibility.UNKNOWN
         }
     }
+
+    /** JA, a configured key and the status display toggle are all on. */
+    suspend fun isEligible(sourceLangId: SourceLangId): Boolean =
+        eligibility(sourceLangId) == Eligibility.ELIGIBLE
 
     /** Eligibility plus the producing operation's account [session] still
      *  current: whether a per-word highlight update may paint. Never
@@ -116,17 +127,25 @@ internal class JitenOverlayHighlighter(
         updateCheck(sourceLangId, session) == JitenUpdateCheck.ALLOWED
 
     /** Eligibility and producing-session status for a per-word update: a
-     *  stale session is distinct from an inactive Jiten display so rejecting
-     *  it cannot clear another account's valid colors. */
+     *  stale session or an unreadable preference/account check is distinct
+     *  from a confirmed inactive Jiten display so rejecting it cannot clear
+     *  another account's valid colors. */
     suspend fun updateCheck(sourceLangId: SourceLangId, session: JitenSession): JitenUpdateCheck {
-        if (!isEligible(sourceLangId)) return JitenUpdateCheck.INELIGIBLE
-        return try {
-            val repo = repository ?: JitenRepository.get(appContext)
-            if (repo.isAccountCurrent(session)) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Throwable) {
-            JitenUpdateCheck.STALE_SESSION
+        return when (eligibility(sourceLangId)) {
+            Eligibility.INELIGIBLE -> JitenUpdateCheck.INELIGIBLE
+            Eligibility.UNKNOWN -> JitenUpdateCheck.UNKNOWN
+            Eligibility.ELIGIBLE -> try {
+                val repo = repository ?: JitenRepository.get(appContext)
+                if (repo.isAccountCurrent(session)) {
+                    JitenUpdateCheck.ALLOWED
+                } else {
+                    JitenUpdateCheck.STALE_SESSION
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                JitenUpdateCheck.UNKNOWN
+            }
         }
     }
 

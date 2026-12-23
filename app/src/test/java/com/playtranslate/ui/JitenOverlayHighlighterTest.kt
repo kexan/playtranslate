@@ -538,6 +538,23 @@ class JitenOverlayHighlighterTest {
         }
     }
 
+    @Test fun `an unreadable eligibility preference is unknown and does not clear`() = runBlocking {
+        configureKey("ak_A")
+        val session = repo.session()!!
+        val highlighter = JitenOverlayHighlighter(
+            context = ctx,
+            prefs = prefs,
+            repository = repo,
+        )
+        // A corrupt value in the status display slot makes the preference
+        // read throw instead of reporting a confirmed off toggle.
+        sp().edit().putString("jiten_show_status", "not-a-boolean").commit()
+
+        assertFalse(highlighter.isEligible(SourceLangId.JA))
+        assertEquals(JitenUpdateCheck.UNKNOWN, highlighter.updateCheck(SourceLangId.JA, session))
+        assertFalse(highlighter.isCurrent(SourceLangId.JA, session))
+    }
+
     @Test fun `malformed preferences degrade to no highlights`() = runBlocking {
         val failingPrefs = Prefs(ctx, TestSecretCodec(encryptWorks = true, decryptWorks = false))
         // Seed a readable key under a working codec, then read it under a
