@@ -57,6 +57,7 @@ import com.playtranslate.overlay.OverlayPlacement
 import com.playtranslate.overlay.WindowChurnGate
 import com.playtranslate.Prefs
 import com.playtranslate.R
+import com.playtranslate.jiten.JitenReviewRating
 import com.playtranslate.isEffectivelyDark
 import com.playtranslate.overlayThemedContext
 import com.playtranslate.themeColor
@@ -141,6 +142,8 @@ data class LensSection(
      *  button ([WordRowList.Host.explainSubject]). The owner fills it from
      *  what its own lookup ran on; null, no button. */
     val explain: WordInSentence? = null,
+    /** The compact Jiten action bar of the section's row; null for none. */
+    val jiten: JitenControls? = null,
 )
 
 /** The lens's "Load more (n)" row ([MagnifierLens.setSplitDefinitions]):
@@ -372,6 +375,13 @@ class MagnifierLens(
      *  controller's activate key), for the same row as [onAnkiTap]: the
      *  headless one-tap, where the tap opens the editable review. */
     var onAnkiLongPress: ((secondary: Int?) -> Unit)? = null
+    /** Fires when a row's Save-to-Jiten button is tapped: the tapped
+     *  unit's row (null) or the secondary's index. Only a section whose
+     *  [LensSection.jiten] is addable has the button. */
+    var onJitenAdd: ((secondary: Int?) -> Unit)? = null
+    /** Fires when a row's Jiten review button is tapped with its FSRS
+     *  grade, for the same row as [onJitenAdd]. */
+    var onJitenReview: ((secondary: Int?, rating: JitenReviewRating) -> Unit)? = null
     /** Speaks a row's word and returns when it is done (the row draws its
      *  spinner meanwhile): null for the tapped unit's row, else the
      *  secondary's index. */
@@ -1078,6 +1088,8 @@ class MagnifierLens(
             onLoadMoreTap = { onLoadMoreTap?.invoke() },
             onAnkiTap = { i -> onAnkiTap?.invoke(i) },
             onAnkiLongPress = { i -> onAnkiLongPress?.invoke(i) },
+            onJitenAdd = { i -> onJitenAdd?.invoke(i) },
+            onJitenReview = { i, rating -> onJitenReview?.invoke(i, rating) },
             onSpeak = { i -> onSpeak?.invoke(i) },
             onExplainNeedsModel = {
                 // Read first: the dismissal is the owner's cue to let go of
@@ -1353,6 +1365,9 @@ class MagnifierLens(
          *  row, else the secondary's index. */
         private val onAnkiTap: (Int?) -> Unit,
         private val onAnkiLongPress: (Int?) -> Unit,
+        /** A row's Jiten actions for the tapped unit (null) or secondary. */
+        private val onJitenAdd: (Int?) -> Unit,
+        private val onJitenReview: (Int?, JitenReviewRating) -> Unit,
         /** Speaks a row's word, returning when it is done. */
         private val onSpeak: suspend (Int?) -> Unit,
         /** An explain button tapped with nothing that could answer
@@ -1697,13 +1712,20 @@ class MagnifierLens(
                     fireReferenceTap(row.secondary, term, reading)
                 override fun onTrailing(row: LensItem, shown: DefRow.Trailing) = onAnkiTap(row.secondary)
                 override fun onTrailingHold(row: LensItem) = onAnkiLongPress(row.secondary)
+                override fun onJitenAdd(row: LensItem) = this@LensView.onJitenAdd(row.secondary)
+                override fun onJitenReview(row: LensItem, rating: JitenReviewRating) =
+                    this@LensView.onJitenReview(row.secondary, rating)
                 override suspend fun speak(row: LensItem) = onSpeak(row.secondary)
                 override fun onFooter() = fireLoadMoreTap()
 
                 override fun explainSubject(row: LensItem): WordInSentence? = row.section.explain
                 override fun onExplainNeedsModel() = this@LensView.onExplainNeedsModel()
             },
-            describe = { WordRowList.Entry(it.section.data, it.section.opens, it.section.label, emptyText) },
+            describe = {
+                WordRowList.Entry(
+                    it.section.data, it.section.opens, it.section.label, emptyText, it.section.jiten,
+                )
+            },
             theme = {
                 DefinitionsDocument.DocTheme(
                     DefinitionsDocument.Tokens(

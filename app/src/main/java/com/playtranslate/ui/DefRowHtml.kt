@@ -467,7 +467,41 @@ internal object DefRowHtml {
 
         val body = body(ctx, row, structured)
         if (body.isNotEmpty()) sb.append("<div class=\"body\">").append(body).append("</div>")
+        row.jiten?.let { appendJitenActions(ctx, sb, it) }
         return sb.append("</div>").toString()
+    }
+
+    /**
+     * The compact lens row's Jiten action bar under its definitions: the
+     * Save-to-Jiten icon when [JitenControls.addable], and the two-point
+     * review buttons (Don't know / Know) whenever [JitenControls.reviewable].
+     * Each is a page target through its `data-act`.
+     */
+    private fun appendJitenActions(ctx: Context, sb: StringBuilder, jiten: JitenControls) {
+        if (!jiten.addable && !jiten.reviewable) return
+        sb.append("<div class=\"jacts\">")
+        if (jiten.addable) {
+            sb.append("<button type=\"button\" class=\"jbtn jadd\" data-act=\"")
+                .append(DefAction.JITEN_ADD)
+                .append("\" aria-label=\"")
+                .append(htmlEscape(ctx.getString(R.string.cd_add_to_jiten)))
+                .append("\">")
+                .append(icon(ctx, R.drawable.ic_card_stack_add))
+                .append("</button>")
+        }
+        if (jiten.reviewable) {
+            sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
+                .append(DefAction.JITEN_AGAIN)
+                .append("\">")
+                .append(htmlEscape(ctx.getString(R.string.jiten_review_again)))
+                .append("</button>")
+            sb.append("<button type=\"button\" class=\"jbtn\" data-act=\"")
+                .append(DefAction.JITEN_GOOD)
+                .append("\">")
+                .append(htmlEscape(ctx.getString(R.string.jiten_review_good)))
+                .append("</button>")
+        }
+        sb.append("</div>")
     }
 
     /**

@@ -149,6 +149,9 @@ internal class WordLookupSession(
         lookup.onSettled = { onCardGone() }
         lookup.onLaunching = { starting -> onLaunching(starting) }
         lookup.onLaunched = { kind -> onLaunched(kind) }
+        lookup.onJitenStateChanged = { surface, kinds ->
+            updateJitenHighlight(surface, kinds)
+        }
     }
 
     /** Box every token of [lines] (screen coordinates), the frame they were
@@ -476,6 +479,7 @@ internal class WordLookupSession(
         tokenHighlights = emptyMap()
         view.setHighlights(emptyMap())
         pending = false
+        lookup.onJitenStateChanged = null
         lookup.destroy()
     }
 

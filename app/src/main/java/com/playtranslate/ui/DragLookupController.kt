@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.util.TypedValue
+import android.widget.Toast
+import androidx.annotation.StringRes
 import com.playtranslate.CaptureService
 import com.playtranslate.R
 import com.playtranslate.ask.WordInSentence
@@ -20,6 +22,16 @@ import com.playtranslate.MainActivity
 import com.playtranslate.OcrManager
 import com.playtranslate.overlay.OverlayHost
 import com.playtranslate.Prefs
+import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenResolvedStatus
+import com.playtranslate.jiten.JitenReviewRating
+import com.playtranslate.jiten.JitenSaveOutcome
+import com.playtranslate.jiten.JitenSession
+import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenStatusKinds
+import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.jiten.saveWordToJiten
 import com.playtranslate.translation.ChineseScriptConverter
 import com.playtranslate.translation.SentenceScreenText
 import com.playtranslate.language.DefinitionResolver
@@ -35,9 +47,11 @@ import com.playtranslate.language.TargetGlossDatabaseProvider
 import com.playtranslate.model.DictionaryEntry
 import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.FrequencyTag
+import com.playtranslate.model.HeadwordDisplay
 import com.playtranslate.yomitan.YomitanDataStore
 import com.playtranslate.model.headwordDisplay
 import com.playtranslate.model.selectHeadword
+import com.playtranslate.language.SourceLangId
 import kotlinx.coroutines.*
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
@@ -68,6 +82,9 @@ class DragLookupController(
      *  [WorkspaceRoute.None] keeps in-activity hosts (the camera's
      *  frozen-frame lookup) on their Activity routing. */
     private val route: WorkspaceRoute = WorkspaceRoute.OpenNew(displayId),
+    /** Test seams for the compact lens's Jiten actions; null in production. */
+    private val jitenRepositoryOverride: JitenRepository? = null,
+    private val prefsOverride: Prefs? = null,
 ) {
     /** Fires once per drag, on the main thread, when no popup will surface
      *  from this drag (release with no OCR / no hit / async lookup miss) or
@@ -170,6 +187,27 @@ class DragLookupController(
     /** True while [loadSecondaries] resolves the pending sections. */
     private var secondaryLoading = false
     private var secondaryLoadJob: Job? = null
+
+    // ── Compact lens Jiten controls ─────────────────────────────────────
+    /** The repository the lens's Jiten controls use; [jitenRepositoryOverride]
+     *  is the only test seam. */
+    private val jitenRepo: JitenRepository by lazy {
+        jitenRepositoryOverride ?: JitenRepository.get(context.applicationContext)
+    }
+
+    /** Per-identity Jiten status cache; a present key with null is a failed
+     *  or unresolved read, so it is not retried continuously. */
+    private val jitenStatuses = HashMap<JitenWordIdentity, JitenResolvedStatus?>()
+    private val jitenLoadJobs = HashMap<JitenWordIdentity, Job>()
+    private val jitenIdentityVersions = HashMap<JitenWordIdentity, Long>()
+    private var jitenVersionSeq = 0L
+    private var jitenEpoch = 0L
+    private var jitenObservedAccount: Long? = null
+    private var jitenObservedDeck: Long? = null
+    private val jitenBusy = HashSet<JitenWordIdentity>()
+    /** Fired after a review or add refreshes a word's status, with the word's
+     *  surface and the states that decide its box outline. */
+    var onJitenStateChanged: ((surface: String, kinds: List<JitenStatusKind>) -> Unit)? = null
 
     /** Where this lens's alerts show (a row's Speak with no engine, its
      *  explain button with no AI model): the host's own surface when it
@@ -330,6 +368,9 @@ class DragLookupController(
         // stands behind this lens, so the alert is raised here, where the
         // lens's other alerts show; the lens has dismissed itself first.
         magnifier.onExplainNeedsModel = { showAskNeedsLlm(alertTarget) }
+        magnifier.onJitenAdd = { secondary -> requestJitenAdd(secondary) }
+        magnifier.onJitenReview = { secondary, rating -> requestJitenReview(secondary, rating) }
+        observeJitenChanges()
     }
 
     /** True when the lens is in sticky-definitions mode (drag has ended,
@@ -1864,6 +1905,7 @@ class DragLookupController(
         fun section(p: PopupData) = LensSection(
             p.toLensData(), p.machineTranslatedLabel(), opens = true, anki = true,
             explain = sentence?.let { WordInSentence(it, p.word, p.reading, listOfNotNull(p.surface)) },
+            jiten = jitenControlsFor(p),
         )
         val secondaries = res.secondaries()
         val loadMore = res.pending.takeIf { it.isNotEmpty() }?.let { LensLoadMore(it.size, loadMoreLoading) }
@@ -1947,6 +1989,352 @@ class DragLookupController(
         secondaryLoadJob = null
         currentResolution = null
         secondaryLoading = false
+    }
+
+    // ── Compact lens Jiten controls ─────────────────────────────────────
+
+    private data class JitenPrefState(val configured: Boolean, val deckSelected: Boolean)
+
+    private fun jitenPrefState(): JitenPrefState? = try {
+        val prefs = prefsOverride ?: Prefs(context)
+        JitenPrefState(
+            configured = prefs.sourceLangId == SourceLangId.JA && prefs.jitenApiKey.isNotBlank(),
+            deckSelected = prefs.jitenDeckId >= 0,
+        )
+    } catch (t: Throwable) {
+        Log.w(TAG, "Jiten prefs unavailable: ${t.javaClass.simpleName}")
+        null
+    }
+
+    private fun observeJitenChanges() {
+        scope.launch {
+            try {
+                jitenRepo.accountChanges.collect { generation ->
+                    val previous = jitenObservedAccount
+                    jitenObservedAccount = generation
+                    if (previous != null && previous != generation) onJitenAccountChanged()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten account observer stopped: ${t.javaClass.simpleName}")
+            }
+        }
+        scope.launch {
+            try {
+                jitenRepo.deckChanges.collect { revision ->
+                    val previous = jitenObservedDeck
+                    jitenObservedDeck = revision
+                    if (previous != null && previous != revision && currentResolution != null) {
+                        publishCurrent(LensScroll.Keep)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten deck observer stopped: ${t.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun onJitenAccountChanged() {
+        jitenEpoch++
+        jitenStatuses.clear()
+        jitenIdentityVersions.clear()
+        jitenLoadJobs.values.toList().forEach { it.cancel() }
+        jitenLoadJobs.clear()
+        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+    }
+
+    private fun bumpJitenIdentity(identity: JitenWordIdentity) {
+        jitenIdentityVersions[identity] = ++jitenVersionSeq
+    }
+
+    private fun jitenVersionOf(identity: JitenWordIdentity): Long =
+        jitenIdentityVersions[identity] ?: 0L
+
+    private fun jitenInJiten(status: JitenResolvedStatus): Boolean {
+        val snapshot = status.snapshot
+        return snapshot.tracked || snapshot.states?.any { it != 0 } == true
+    }
+
+    private fun PopupData.jitenIdentity(): JitenWordIdentity? {
+        val e = entry ?: return null
+        return jitenWordIdentity(
+            e,
+            HeadwordDisplay(word, reading),
+            lookupForm,
+            reading,
+            surface,
+        )
+    }
+
+    /** The row's Jiten controls now: the two-point review buttons whenever
+     *  Jiten is configured for a Japanese lookup with an identity, and Add
+     *  only once a status read shows the word is not in Jiten and a study
+     *  deck is selected. Schedules one status read per identity. */
+    private fun jitenControlsFor(p: PopupData): JitenControls? {
+        val prefs = jitenPrefState() ?: return null
+        if (!prefs.configured) return null
+        val identity = p.jitenIdentity() ?: return null
+        if (!jitenStatuses.containsKey(identity)) scheduleJitenStatusLoad(identity)
+        val status = jitenStatuses[identity]
+        val addable = jitenStatuses.containsKey(identity) &&
+            status != null &&
+            !jitenInJiten(status) &&
+            prefs.deckSelected
+        return JitenControls(addable = addable, reviewable = true)
+    }
+
+    private fun scheduleJitenStatusLoad(identity: JitenWordIdentity) {
+        if (jitenLoadJobs[identity]?.isActive == true) return
+        val epoch = jitenEpoch
+        val version = jitenVersionOf(identity)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            var session: JitenSession? = null
+            try {
+                val s = jitenSession() ?: return@launch
+                session = s
+                if (!isJitenAccountCurrent(s)) return@launch
+                val result = withContext(Dispatchers.IO) {
+                    jitenRepo.resolveStatus(s, identity)
+                }
+                if (jitenEpoch != epoch || !isJitenAccountCurrent(s)) return@launch
+                if (jitenVersionOf(identity) != version) return@launch
+                jitenStatuses[identity] = result.getOrNull()
+                if (currentResolution != null) publishCurrent(LensScroll.Keep)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten status load failed: ${t.javaClass.simpleName}")
+                val s = session
+                if (s != null && jitenEpoch == epoch && jitenVersionOf(identity) == version) {
+                    if (isJitenAccountCurrent(s)) {
+                        jitenStatuses[identity] = null
+                        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+                    }
+                }
+            } finally {
+                val me = coroutineContext[Job]
+                if (me != null && jitenLoadJobs[identity] === me) jitenLoadJobs.remove(identity)
+            }
+        }
+        jitenLoadJobs[identity] = job
+        job.start()
+    }
+
+    private suspend fun jitenSession(): JitenSession? = try {
+        jitenRepo.session()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Log.w(TAG, "Jiten session unavailable: ${t.javaClass.simpleName}")
+        null
+    }
+
+    private suspend fun isJitenAccountCurrent(session: JitenSession): Boolean = try {
+        jitenRepo.isAccountCurrent(session)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        false
+    }
+
+    /** Resolve (or re-resolve) [identity]'s key/status for an action: cached
+     *  successes answer at once; an unloaded or failed cache entry resolves
+     *  on demand. Cancels an older background status read for the identity. */
+    private suspend fun ensureJitenStatus(
+        session: JitenSession,
+        identity: JitenWordIdentity,
+        epoch: Long,
+    ): JitenResolvedStatus? {
+        jitenStatuses[identity]?.let { return it }
+        jitenLoadJobs.remove(identity)?.cancel()
+        bumpJitenIdentity(identity)
+        val version = jitenVersionOf(identity)
+        val result = try {
+            withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.w(TAG, "Jiten status lookup failed: ${t.javaClass.simpleName}")
+            return null
+        }
+        if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
+        val status = result.getOrNull()
+        if (jitenVersionOf(identity) == version) jitenStatuses[identity] = status
+        return status
+    }
+
+    private fun updateJitenStatus(identity: JitenWordIdentity, status: JitenResolvedStatus?) {
+        jitenLoadJobs.remove(identity)?.cancel()
+        bumpJitenIdentity(identity)
+        jitenStatuses[identity] = status
+        val snapshot = status?.snapshot
+        if (snapshot != null) {
+            onJitenStateChanged?.invoke(
+                identity.surface,
+                jitenStatusKinds(snapshot.states, snapshot.tracked),
+            )
+        }
+        if (currentResolution != null) publishCurrent(LensScroll.Keep)
+    }
+
+    private fun popupForSecondary(secondary: Int?): PopupData? =
+        if (secondary == null) currentResolution?.word else currentSecondaryPopups.getOrNull(secondary)
+
+    private fun showJitenToast(@StringRes res: Int) {
+        try {
+            Toast.makeText(context.applicationContext ?: context, res, Toast.LENGTH_SHORT).show()
+        } catch (t: Throwable) {
+            Log.w(TAG, "Jiten toast failed: ${t.javaClass.simpleName}")
+        }
+    }
+
+    private fun requestJitenAdd(secondary: Int?) {
+        val popup = popupForSecondary(secondary) ?: return
+        val identity = popup.jitenIdentity() ?: return
+        if (!jitenBusy.add(identity)) return
+        val epoch = jitenEpoch
+        scope.launch {
+            try {
+                val session = jitenSession()
+                if (session == null) {
+                    showJitenToast(R.string.jiten_save_failed)
+                    return@launch
+                }
+                val status = ensureJitenStatus(session, identity, epoch)
+                if (status == null || jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    showJitenToast(R.string.jiten_save_failed)
+                    return@launch
+                }
+                val outcome = try {
+                    saveWordToJiten(jitenRepo, session, identity, currentSentence?.text)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Jiten save failed: ${t.javaClass.simpleName}")
+                    JitenSaveOutcome.Failed
+                }
+                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    showJitenToast(R.string.jiten_save_failed)
+                    return@launch
+                }
+                showJitenToast(jitenSaveOutcomeRes(outcome))
+                if (outcome is JitenSaveOutcome.Added) {
+                    jitenLoadJobs.remove(identity)?.cancel()
+                    bumpJitenIdentity(identity)
+                    val version = jitenVersionOf(identity)
+                    val refreshed = try {
+                        withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
+                        null
+                    }
+                    if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                        showJitenToast(R.string.jiten_save_failed)
+                        return@launch
+                    }
+                    if (jitenVersionOf(identity) != version) return@launch
+                    val updated = refreshed?.getOrNull()
+                    jitenStatuses[identity] = updated
+                    updated?.snapshot?.let { snapshot ->
+                        onJitenStateChanged?.invoke(
+                            identity.surface,
+                            jitenStatusKinds(snapshot.states, snapshot.tracked),
+                        )
+                    }
+                    if (currentResolution != null) publishCurrent(LensScroll.Keep)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten add failed: ${t.javaClass.simpleName}")
+                showJitenToast(R.string.jiten_save_failed)
+            } finally {
+                jitenBusy.remove(identity)
+            }
+        }
+    }
+
+    private fun requestJitenReview(secondary: Int?, rating: JitenReviewRating) {
+        val popup = popupForSecondary(secondary) ?: return
+        val identity = popup.jitenIdentity() ?: return
+        if (!jitenBusy.add(identity)) return
+        val epoch = jitenEpoch
+        scope.launch {
+            try {
+                val session = jitenSession()
+                if (session == null) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launch
+                }
+                val status = ensureJitenStatus(session, identity, epoch)
+                val key = status?.key
+                if (key == null || jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launch
+                }
+                val result = try {
+                    withContext(Dispatchers.IO) {
+                        jitenRepo.reviewWord(session, key, rating)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Jiten review failed: ${t.javaClass.simpleName}")
+                    null
+                }
+                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launch
+                }
+                if (result == null || result.isFailure) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launch
+                }
+                val reviewed = result.getOrNull()
+                val updated: JitenResolvedStatus? = if (reviewed != null) {
+                    JitenResolvedStatus(key, reviewed)
+                } else {
+                    val refresh = try {
+                        withContext(Dispatchers.IO) {
+                            jitenRepo.resolveStatus(session, identity)
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
+                        null
+                    }
+                    if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                        showJitenToast(R.string.jiten_review_failed)
+                        return@launch
+                    }
+                    refresh?.getOrNull()
+                }
+                if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launch
+                }
+                updateJitenStatus(identity, updated)
+                showJitenToast(
+                    when (rating) {
+                        JitenReviewRating.AGAIN -> R.string.jiten_reviewed_again_toast
+                        JitenReviewRating.GOOD -> R.string.jiten_reviewed_good_toast
+                    },
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten review failed: ${t.javaClass.simpleName}")
+                showJitenToast(R.string.jiten_review_failed)
+            } finally {
+                jitenBusy.remove(identity)
+            }
+        }
     }
 
     /** Convert the controller's popup-shaped data into the lens's data

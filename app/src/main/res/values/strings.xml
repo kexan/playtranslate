@@ -4878,6 +4878,11 @@
     <string name="jiten_save_deck_missing">That Jiten study deck wasn\'t found; choose another in Settings</string>
     <string name="jiten_save_word_not_found">This word wasn\'t found in Jiten</string>
     <string name="jiten_save_failed">Couldn\'t save to Jiten</string>
+    <string name="jiten_review_again">Don\'t know</string>
+    <string name="jiten_review_good">Know</string>
+    <string name="jiten_reviewed_again_toast">Marked as not known</string>
+    <string name="jiten_reviewed_good_toast">Marked as known</string>
+    <string name="jiten_review_failed">Couldn\'t update Jiten review</string>
 
     <!-- ═══════════════════════════════════════════════════════════════
          SETTINGS — Text-to-Speech section

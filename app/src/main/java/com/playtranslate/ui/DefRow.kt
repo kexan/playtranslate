@@ -2,6 +2,14 @@ package com.playtranslate.ui
 
 import com.playtranslate.model.aroundBuiltIn
 
+/** The compact lens row's Jiten actions: [addable] offers the Save-to-Jiten
+ *  icon (the word is not already in Jiten and a deck is selected);
+ *  [reviewable] offers the always-visible two-point review buttons. */
+data class JitenControls(
+    val addable: Boolean = false,
+    val reviewable: Boolean = false,
+)
+
 /**
  * One row of a definitions document ([DefinitionDocument]): what a surface
  * maps its own data to, and the only thing the HTML renderer ([DefRowHtml])
@@ -65,6 +73,9 @@ internal sealed class DefRow {
          *  head ([DefAction.EXPLAIN]); null for a row with none (a word
          *  with no sentence behind it). */
         val explain: Explain? = null,
+        /** The compact lens row's Jiten controls under its definitions
+         *  ([DefRowHtml], [WordRowList]); null for every other row. */
+        val jiten: JitenControls? = null,
     ) : DefRow()
 
     /**
@@ -244,6 +255,12 @@ internal object DefAction {
     /** The ✕ of an explain answer, and its Try again. */
     const val EXPLAIN_CLOSE = "explain:close"
     const val EXPLAIN_RETRY = "explain:retry"
+
+    /** The compact lens row's Jiten actions: save the word to Jiten, or
+     *  grade it with Jiten's two-point review (Don't know / Know). */
+    const val JITEN_ADD = "jiten-add"
+    const val JITEN_AGAIN = "jiten-again"
+    const val JITEN_GOOD = "jiten-good"
 
     /**
      * Where a controller's cursor goes when the element it is on is gone

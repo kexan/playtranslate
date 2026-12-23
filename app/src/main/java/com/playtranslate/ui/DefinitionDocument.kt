@@ -1037,6 +1037,17 @@ internal class DefinitionDocument(
                     out += DocTarget(row.id, DefAction.EXPLAIN_CLOSE, 252, top + 40, 36, 32)
                     if (answer.retry) out += DocTarget(row.id, DefAction.EXPLAIN_RETRY, 16, top + 72, 80, 32)
                 }
+                val jiten = row.jiten
+                if (!stub && jiten != null) {
+                    // The row's Jiten actions follow its definitions in the
+                    // page; the stand-in places them under the row's head.
+                    val jitenTop = top + min(40, rowHeightCssPx / 2)
+                    if (jiten.addable) out += DocTarget(row.id, DefAction.JITEN_ADD, 16, jitenTop, 40, 32)
+                    if (jiten.reviewable) {
+                        out += DocTarget(row.id, DefAction.JITEN_AGAIN, 64, jitenTop, 88, 32)
+                        out += DocTarget(row.id, DefAction.JITEN_GOOD, 160, jitenTop, 56, 32)
+                    }
+                }
             }
             top += rowHeightCssPx
         }

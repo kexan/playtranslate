@@ -12,6 +12,7 @@ import com.playtranslate.ask.Explanation
 import com.playtranslate.ask.WordExplanations
 import com.playtranslate.ask.WordInSentence
 import com.playtranslate.ask.explanation
+import com.playtranslate.jiten.JitenReviewRating
 import com.playtranslate.translation.TranslationBackendRegistry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -72,6 +73,8 @@ internal class WordRowList<T>(
         val label: String? = null,
         /** What stands in for the definitions when the word has none. */
         val emptyText: String? = null,
+        /** The compact lens Jiten actions for this row; null for none. */
+        val jiten: JitenControls? = null,
     )
 
     interface Host<T> {
@@ -126,6 +129,13 @@ internal class WordRowList<T>(
 
         /** The footer was tapped. */
         fun onFooter() {}
+
+        /** A row's Save-to-Jiten button was tapped ([DefAction.JITEN_ADD]). */
+        fun onJitenAdd(row: T) {}
+
+        /** A row's two-point review button was tapped ([DefAction.JITEN_AGAIN]
+         *  or [DefAction.JITEN_GOOD]). */
+        fun onJitenReview(row: T, rating: JitenReviewRating) {}
 
         /** Any tap in the list (live-mode hosts pause on it). */
         fun onInteraction() {}
@@ -286,6 +296,7 @@ internal class WordRowList<T>(
                 label = entry.label,
                 emptyText = entry.emptyText,
                 explain = host.explainSubject(row)?.let { explainOf(ids[i]) },
+                jiten = entry.jiten,
             )
         }
         document.setRows(words + listOfNotNull(footer?.let { DefRow.More(FOOTER_ID, it) }), lang)
@@ -324,6 +335,9 @@ internal class WordRowList<T>(
                 publish()
             }
             DefAction.EXPLAIN_RETRY -> explanations.retry(row.id)
+            DefAction.JITEN_ADD -> host.onJitenAdd(state)
+            DefAction.JITEN_AGAIN -> host.onJitenReview(state, JitenReviewRating.AGAIN)
+            DefAction.JITEN_GOOD -> host.onJitenReview(state, JitenReviewRating.GOOD)
             else -> {
                 val reference = DefAction.referenceOf(action)
                 if (reference != null) {

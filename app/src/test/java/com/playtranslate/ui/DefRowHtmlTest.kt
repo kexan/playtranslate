@@ -64,9 +64,10 @@ class DefRowHtmlTest {
         emptyText: String? = null,
         shut: Set<String> = emptySet(),
         explain: DefRow.Explain? = null,
+        jiten: JitenControls? = null,
     ): String = DefRowHtml.html(
         ctx,
-        DefRow.Word("id", data, opens, speak, trailing, trailingHolds, full, label, emptyText, shut, explain),
+        DefRow.Word("id", data, opens, speak, trailing, trailingHolds, full, label, emptyText, shut, explain, jiten),
         "k7", structured, "ja",
     )
 
@@ -895,6 +896,63 @@ class DefRowHtmlTest {
             content,
         )
         assertTrue(noMeaning, noMeaning.contains("structured cat"))
+    }
+
+    // ── The compact lens row's Jiten controls ───────────────────────────
+
+    @Test fun `a row without Jiten controls draws no action bar or Jiten targets`() {
+        val h = html()
+        assertFalse(h, h.contains("class=\"jacts\""))
+        for (act in listOf(DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_GOOD)) {
+            assertFalse(act, h.contains("data-act=\"$act\""))
+        }
+        val empty = html(jiten = JitenControls(addable = false, reviewable = false))
+        assertFalse(empty, empty.contains("class=\"jacts\""))
+    }
+
+    @Test fun `Jiten controls draw the add icon and both review buttons after the definitions`() {
+        val h = html(jiten = JitenControls(addable = true, reviewable = true))
+        assertTrue(h, h.contains("<div class=\"body\">"))
+        assertTrue("the action bar follows the definitions", h.indexOf("class=\"jacts\"") > h.indexOf("class=\"body\""))
+        assertTrue(
+            h,
+            h.contains(
+                "<button type=\"button\" class=\"jbtn jadd\" data-act=\"${DefAction.JITEN_ADD}\" " +
+                    "aria-label=\"${ctx.getString(R.string.cd_add_to_jiten)}\"><svg class=\"ic\"",
+            ),
+        )
+        fun reviewLabel(act: String): String =
+            h.substringAfter("data-act=\"$act\">").substringBefore("</button>").replace("&#39;", "'")
+        assertEquals(ctx.getString(R.string.jiten_review_again), reviewLabel(DefAction.JITEN_AGAIN))
+        assertEquals(ctx.getString(R.string.jiten_review_good), reviewLabel(DefAction.JITEN_GOOD))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_ADD}\""))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_GOOD}\""))
+        assertTrue("labels match the compact controls", ctx.getString(R.string.jiten_review_again) == "Don't know")
+        assertTrue(ctx.getString(R.string.jiten_review_good) == "Know")
+    }
+
+    @Test fun `review buttons are drawn without the add icon when not addable`() {
+        val h = html(jiten = JitenControls(addable = false, reviewable = true))
+        assertTrue(h, h.contains("class=\"jacts\""))
+        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
+        assertFalse(h, h.contains("jadd"))
+    }
+
+    @Test fun `the add icon is drawn without review buttons when not reviewable`() {
+        val h = html(jiten = JitenControls(addable = true, reviewable = false))
+        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
+        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
+        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
+        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_again)))
+    }
+
+    @Test fun `the document stylesheet styles the compact Jiten action bar`() {
+        val shell = DefinitionsDocument.documentShellHtml()
+        assertTrue(shell, shell.contains(".jacts"))
+        assertTrue(shell, shell.contains(".jbtn"))
     }
 
     @Test fun `text is escaped`() {

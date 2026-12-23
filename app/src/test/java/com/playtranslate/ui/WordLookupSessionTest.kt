@@ -1236,6 +1236,33 @@ class WordLookupSessionTest {
         }
     }
 
+    @Test fun `a Jiten state callback from the lens controller recolors captured boxes`() {
+        val (s, v) = highlightSession { _, _ ->
+            mapOf((0 to 0) to JITEN_COLOR_NEW)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial Jiten highlight applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+            val lookup = s.field<DragLookupController>("lookup")
+            val callback = requireNotNull(lookup.onJitenStateChanged)
+
+            callback("hello", listOf(JitenStatusKind.LEARNING))
+            awaitHighlight("the review state recolors the box") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+            }
+            callback("world", listOf(JitenStatusKind.DUE))
+            awaitHighlight("another word recolors independently") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_LEARNING, 1 to JITEN_COLOR_DUE)
+            }
+        } finally {
+            s.release()
+        }
+    }
+
     private companion object {
         /** A laid-out row's height in the page's CSS px
          *  ([MagnifierLens.layoutRowsForTest]). */

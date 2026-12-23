@@ -679,6 +679,24 @@ button.act:active, .act.cur { background: var(--pt-press); }
   font-size: .985em; color: var(--pt-link); white-space: nowrap;
 }
 .more:active { background: var(--pt-press); }
+/* The compact lens row's Jiten actions under its definitions: compact
+   tappable pills for Know / Don't know and the Save-to-Jiten icon, one bar
+   that wraps inside the card. */
+.jacts {
+  display: flex; flex-wrap: wrap; align-items: center;
+  margin: 2px 12px 0 0;
+}
+[dir=rtl] .jacts { margin: 2px 0 0 12px; }
+.jbtn {
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-width: 44px; min-height: 32px; margin: 0 8px 0 0; padding: 0 12px;
+  border: 0; border-radius: 16px; background: var(--pt-chip); color: var(--pt-fg);
+  font: inherit; font-size: .8em; font-weight: 500; line-height: 1.2;
+}
+[dir=rtl] .jbtn { margin: 0 0 0 8px; }
+.jbtn.jadd { width: 40px; min-width: 40px; padding: 0; color: var(--pt-secondary); }
+.jbtn .ic { width: 20px; height: 20px; }
+.jbtn:active, .jbtn.cur { background: var(--pt-press); }
 /* Two columns on a page at least 560px wide (a landscape screen), for the
    surface whose theme asks (the results' Words card: ptTheme sets and
    clears `cols`). The columns are equal, and a long word cannot widen one.
