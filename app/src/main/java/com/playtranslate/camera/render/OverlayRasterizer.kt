@@ -8,6 +8,7 @@ import android.util.Log
 import android.view.View
 import com.playtranslate.BuildConfig
 import com.playtranslate.R
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.themeColor
 import com.playtranslate.ui.OverlayRenderConfig
 import com.playtranslate.ui.TapLookupGeometry
@@ -197,17 +198,71 @@ private fun scaledRect(r: Rect, s: Float) = Rect(
 )
 
 /**
- * One warpable underline per word of the live preview's Definitions mode:
+ * One warpable marker per word of the live preview's Definitions mode:
  * [words] are the words' boxes in the keyframe's AU pixels
  * ([TapLookupGeometry.wordBoxes]), [trackKeys] the tracked region (its
- * line) each rides. Drawn by the capture's own word underline
- * ([WordBoxesView.drawWordUnderline]) at [renderScale] raster pixels per AU
- * pixel, the stroke and its offset sized in raster pixels, so at the base
+ * line) each rides. Drawn by the capture's own word marker
+ * ([WordBoxesView.strokeBox] for boxes, [WordBoxesView.drawWordUnderline]
+ * for underlines, by [style]) at [renderScale] raster pixels per AU pixel,
+ * the stroke, corners and offset sized in raster pixels, so at the base
  * view scale they are the review's own. The regions parallel [words] one to
  * one (a tap is matched to a word by its region's index), so none is
  * skipped: a degenerate box still gets a one-pixel raster. Main-thread only.
  */
-internal fun rasterizeWordUnderlines(
+internal fun rasterizeWordMarkers(
+    context: Context,
+    words: List<TapLookupGeometry.WordBox>,
+    trackKeys: List<Int>,
+    renderScale: Float,
+    style: WordMarkerStyle = WordMarkerStyle.BOXES,
+): List<RasterRegion> = when (style) {
+    WordMarkerStyle.BOXES -> rasterizeWordBoxes(context, words, trackKeys, renderScale)
+    WordMarkerStyle.UNDERLINE -> rasterizeWordUnderlines(context, words, trackKeys, renderScale)
+}
+
+/** The box-style rasters: each word's box stroked in the accent, sized in
+ *  raster pixels. */
+private fun rasterizeWordBoxes(
+    context: Context,
+    words: List<TapLookupGeometry.WordBox>,
+    trackKeys: List<Int>,
+    renderScale: Float,
+): List<RasterRegion> {
+    if (words.isEmpty()) return emptyList()
+    val s = renderScale.coerceIn(0.5f, 2.5f)
+    val density = context.resources.displayMetrics.density
+    // The canvas below is scaled by s, so sizes given in raster pixels are
+    // divided by it.
+    val strokeAu = WordBoxesView.BOX_STROKE_DP * density / s
+    val radiusAu = WordBoxesView.BOX_RADIUS_DP * density / s
+    val stroke = WordBoxesView.strokePaint(context.themeColor(R.attr.ptAccent), strokeAu)
+    return words.mapIndexed { i, word ->
+        // The stroke straddles the box's edge; a full width past it keeps
+        // the antialiased rim inside the bitmap.
+        val b = word.screenBounds().apply { inset(-strokeAu, -strokeAu) }
+        val left = kotlin.math.floor(b.left).toInt()
+        val top = kotlin.math.floor(b.top).toInt()
+        val auRect = Rect(
+            left, top,
+            maxOf(left + 1, kotlin.math.ceil(b.right).toInt()),
+            maxOf(top + 1, kotlin.math.ceil(b.bottom).toInt()),
+        )
+        val bmp = Bitmap.createBitmap(
+            maxOf(1, kotlin.math.ceil(auRect.width() * s).toInt()),
+            maxOf(1, kotlin.math.ceil(auRect.height() * s).toInt()),
+            Bitmap.Config.ARGB_8888,
+        )
+        val canvas = Canvas(bmp)
+        canvas.scale(s, s)
+        canvas.translate(-left.toFloat(), -top.toFloat())
+        WordBoxesView.strokeBox(canvas, word, stroke, radiusAu)
+        RasterRegion(bitmap = bmp, auRect = auRect, trackKey = trackKeys.getOrElse(i) { -1 }, pixelsPerAu = s)
+    }
+}
+
+/** The underline-style rasters: each word's underline in the accent, sized
+ *  in raster pixels. */
+private fun rasterizeWordUnderlines(
     context: Context,
     words: List<TapLookupGeometry.WordBox>,
     trackKeys: List<Int>,
@@ -298,8 +353,8 @@ private fun underlineBoundsAu(
 
 /**
  * The index of the word a touch at view ([x], [y]) picks among the live
- * preview's underlines: [words] are the boxes the installed regions were
- * rasterized from ([rasterizeWordUnderlines], index for index). The touch is
+ * preview's markers: [words] are the boxes the installed regions were
+ * rasterized from ([rasterizeWordMarkers], index for index). The touch is
  * taken back to each word's own AU plane ([WarpOverlayView.viewToAu]) and
  * measured against the word's box there, by the rule the review's boxes
  * are picked by ([TapLookupGeometry.nearest]): a slanted word is met as it

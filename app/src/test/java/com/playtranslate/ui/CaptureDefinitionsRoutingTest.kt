@@ -27,6 +27,7 @@ import com.playtranslate.OneShotOverlayData
 import com.playtranslate.OverlayMode
 import com.playtranslate.Prefs
 import com.playtranslate.R
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.displaySizePx
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.TextSegment
@@ -287,6 +288,15 @@ class CaptureDefinitionsRoutingTest {
         assertTrue(parked(o))
         assertEquals(OverlayMode.DEFINITIONS, o.overlayMode)
         assertEquals(listOf("hello", "world"), words(o).field<WordBoxesView>("view").shownBoxes.map { it.surface })
+    }
+
+    @Test fun `the word marker style preference reaches the Definitions view`() {
+        prefs.wordMarkerStyle = WordMarkerStyle.UNDERLINE
+        val o = create(override = OverlayMode.DEFINITIONS)
+        bind(o, top)
+
+        val view = words(o).field<WordBoxesView>("view")
+        assertEquals(WordMarkerStyle.UNDERLINE, view.markerStyle)
     }
 
     @Test fun `closing a tap-to-lookup capture leaves the remembered mode and posture as they were`() {

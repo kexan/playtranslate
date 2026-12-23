@@ -36,7 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.playtranslate.camera.render.OverlayRasterizer
 import com.playtranslate.camera.render.RasterRegion
-import com.playtranslate.camera.render.rasterizeWordUnderlines
+import com.playtranslate.camera.render.rasterizeWordMarkers
 import com.playtranslate.camera.render.wordIndexAt
 import com.playtranslate.camera.render.SnapshotCore
 import com.playtranslate.camera.render.WarpOverlayView
@@ -285,10 +285,10 @@ class CameraSession(
         frozenRenderBoost = boost
     }
 
-    /** A word of the live preview's Definitions outlines: its box in the
+    /** A word of the live preview's Definitions markers: its box in the
      *  keyframe's AU pixels ([TapLookupGeometry.wordBoxes], so [box] holds
      *  its text), the tracked line it rides and that line's text. What a
-     *  tap on the outline hands to the snapshot it starts ([liveWordAt]). */
+     *  tap on the marker hands to the snapshot it starts ([liveWordAt]). */
     class LiveWord internal constructor(
         internal val box: TapLookupGeometry.WordBox,
         val lineKey: Int,
@@ -1101,7 +1101,7 @@ class CameraSession(
         }
     }
 
-    /** The word of the live Definitions outlines a touch at view ([x],
+    /** The word of the live Definitions markers a touch at view ([x],
      *  [y]) picks: in its box as the tracker draws it now, or within the
      *  review's tap buffer of one, by the review's own rule
      *  ([wordIndexAt]). Null in every other mode and state, and off every
@@ -1308,7 +1308,7 @@ class CameraSession(
     }
 
     /** [shown] as warpable rasters at [scale] raster pixels per AU pixel.
-     *  A word outline's regions parallel its words one to one, which is
+     *  A word marker's regions parallel its words one to one, which is
      *  how [liveWordAt] takes a tap back to each word's own plane. Main
      *  thread. */
     private fun rasterize(
@@ -1320,8 +1320,9 @@ class CameraSession(
     ): List<RasterRegion> = when (shown) {
         is Shown.Boxes -> OverlayRasterizer(context, OverlayRenderConfig.from(prefs))
             .rasterize(shown.boxes, auW, auH, shown.trackKeys, renderScale = scale, previous = previous)
-        is Shown.Words -> rasterizeWordUnderlines(
+        is Shown.Words -> rasterizeWordMarkers(
             context, shown.words.map { it.box }, shown.words.map { it.lineKey }, scale,
+            style = prefs.wordMarkerStyle,
         )
     }
 

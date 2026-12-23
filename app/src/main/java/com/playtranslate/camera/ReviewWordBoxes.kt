@@ -104,7 +104,7 @@ internal class ReviewWordBoxes(
     }
 
     private fun newSession(): WordLookupSession {
-        val v = WordBoxesView(activity).also {
+        val v = WordBoxesView(activity, prefs.wordMarkerStyle).also {
             view = it
             host.addView(it, FrameLayout.LayoutParams(MATCH, MATCH))
         }

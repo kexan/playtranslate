@@ -11,28 +11,33 @@ import android.graphics.RectF
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import androidx.annotation.VisibleForTesting
 import com.playtranslate.R
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.themeColor
 import kotlin.math.ceil
 import kotlin.math.min
 
 /**
- * The word boxes of a capture's Definitions presentation: every styled word
- * underlined in its highlight color (a rounded stroke near its box's bottom
- * edge, or its right edge on an upright vertical column) while the boxes
- * themselves stay invisible hit targets; the game dimmed around the
- * highlighted box with a hole its shape (the spotlight), and an accent glow
- * along that word's underline over the scrim, a tight bright core and a
- * wider haze; no fill. While a word's card is up the other words' underlines
- * are hidden ([setOutlined]). [WordLookupSession] decides what is in the
- * boxes, which is highlighted and which are outlined. Three plain children,
- * hosted by the capture layer;
+ * The word markers of a capture's Definitions presentation: a rounded box
+ * around or a rounded underline beneath every styled word in its highlight
+ * color (the palette left unmarked words with no color, so they draw
+ * nothing) while the boxes themselves stay invisible hit targets; the game
+ * dimmed around the highlighted box with a hole its shape (the spotlight),
+ * and an accent glow outside that box (boxes style) or along that word's
+ * underline (underline style) over the scrim; no fill. While a word's card is
+ * up the other words' markers are hidden ([setOutlined]).
+ * [WordLookupSession] decides what is in the boxes, which is highlighted and
+ * which are outlined. Three plain children, hosted by the capture layer;
  * coordinates are the host's, which sits at the display origin. The scrim
  * ([spotlight]) is the lowest child; a host with a panel of its own moves it
  * into a parent beneath that panel ([CaptureOverlayLayer.scrimHolder]), and
  * it draws from this view's state wherever it lives.
  */
-internal class WordBoxesView(context: Context) : FrameLayout(context) {
+internal class WordBoxesView(
+    context: Context,
+    @VisibleForTesting val markerStyle: WordMarkerStyle = WordMarkerStyle.BOXES,
+) : FrameLayout(context) {
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
@@ -42,15 +47,14 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
 
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
 
-    /** Per-box underline colors by index; only boxes with a color draw an
-     *  underline. */
+    /** Per-box marker colors by index; boxes without one draw no marker. */
     private var highlights: Map<Int, Int> = emptyMap()
 
     /** The box the spotlight leaves undimmed and the glow is around, or
      *  none (no dimming, no glow). */
     private var highlighted: Int? = null
 
-    /** The boxes whose underlines are drawn, by index; null draws every
+    /** The boxes whose markers are drawn, by index; null draws every
      *  box's. */
     private var outlined: Set<Int>? = null
 
@@ -78,18 +82,27 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
     }
 
     /**
-     * The accent glow along the highlighted word's underline, over the scrim,
-     * with the text region clipped out (the glyphs stay clear). A view of
-     * its own, the box plus [GLOW_REACH_DP] on every side, turned with a
-     * slanted box, on a software layer, so the blur does not rest on the
-     * hardware renderer's support for mask filters.
+     * The accent glow around the highlighted box, over the scrim, outside
+     * the box only (the word stays clear) for boxes markers, or along its
+     * underline with the text region clipped out for underline markers. A
+     * view of its own, the box plus [GLOW_REACH_DP] on every side, turned
+     * with a slanted box, on a software layer, so the blur does not rest on
+     * the hardware renderer's support for mask filters.
      */
     private val glow = object : View(context) {
         private val reach = dp(GLOW_REACH_DP)
-        private val core = glowPaint(GLOW_CORE_ALPHA, GLOW_CORE_BLUR_DP, GLOW_CORE_SPREAD_DP)
-        private val haze = glowPaint(GLOW_HAZE_ALPHA, GLOW_HAZE_BLUR_DP, GLOW_HAZE_SPREAD_DP)
+        private val boxCore = boxGlowPaint(GLOW_CORE_ALPHA, GLOW_CORE_BLUR_DP)
+        private val boxHaze = boxGlowPaint(GLOW_HAZE_ALPHA, GLOW_HAZE_BLUR_DP)
+        private val underlineCore = underlineGlowPaint(
+            GLOW_CORE_ALPHA, GLOW_CORE_BLUR_DP, GLOW_CORE_SPREAD_DP,
+        )
+        private val underlineHaze = underlineGlowPaint(
+            GLOW_HAZE_ALPHA, GLOW_HAZE_BLUR_DP, GLOW_HAZE_SPREAD_DP,
+        )
         /** The box in this view's frame, [reach] in from every side. */
         private val box = RectF()
+        private val grown = RectF()
+        private val hole = Path()
         private var vertical = false
         private val text = Path()
 
@@ -98,7 +111,14 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
             visibility = GONE
         }
 
-        private fun glowPaint(alpha: Int, blurDp: Float, spreadDp: Float) =
+        private fun boxGlowPaint(alpha: Int, blurDp: Float) =
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                color = Color.argb(alpha, Color.red(accent), Color.green(accent), Color.blue(accent))
+                maskFilter = BlurMaskFilter(dp(blurDp), BlurMaskFilter.Blur.NORMAL)
+            }
+
+        private fun underlineGlowPaint(alpha: Int, blurDp: Float, spreadDp: Float) =
             Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = Paint.Cap.ROUND
@@ -107,7 +127,7 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
                 maskFilter = BlurMaskFilter(dp(blurDp), BlurMaskFilter.Blur.NORMAL)
             }
 
-        /** Along [b]'s underline, or hidden for null. */
+        /** Around [b], or hidden for null. */
         fun show(b: TapLookupGeometry.WordBox?) {
             if (b == null) {
                 visibility = GONE
@@ -137,8 +157,32 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         }
 
         override fun onDraw(canvas: Canvas) {
-            // Clip out the text region inside the box (everything but the
-            // underline band), so the glow never washes over the glyphs.
+            if (markerStyle == WordMarkerStyle.UNDERLINE) drawUnderlineGlow(canvas)
+            else drawBoxGlow(canvas)
+        }
+
+        /** The box's glow blurred by [paint] outside the box only. */
+        private fun drawBoxGlow(canvas: Canvas) {
+            hole.reset()
+            hole.addRoundRect(box, boxRadius, boxRadius, Path.Direction.CW)
+            val save = canvas.save()
+            canvas.clipOutPath(hole)
+            drawGrown(canvas, dp(GLOW_HAZE_SPREAD_DP), boxHaze)
+            drawGrown(canvas, dp(GLOW_CORE_SPREAD_DP), boxCore)
+            canvas.restoreToCount(save)
+        }
+
+        /** The box grown by [spread] on every side, blurred by [paint]. */
+        private fun drawGrown(canvas: Canvas, spread: Float, paint: Paint) {
+            grown.set(box)
+            grown.inset(-spread, -spread)
+            canvas.drawRoundRect(grown, boxRadius + spread, boxRadius + spread, paint)
+        }
+
+        /** The underline's glow, clipping out the text region inside the box
+         *  (everything but the underline band), so it never washes over the
+         *  glyphs. */
+        private fun drawUnderlineGlow(canvas: Canvas) {
             val band = dp(UNDERLINE_OFFSET_DP + UNDERLINE_STROKE_DP / 2f)
             text.reset()
             if (vertical) {
@@ -154,8 +198,8 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
             }
             val save = canvas.save()
             canvas.clipOutPath(text)
-            drawGlow(canvas, haze)
-            drawGlow(canvas, core)
+            drawGlow(canvas, underlineHaze)
+            drawGlow(canvas, underlineCore)
             canvas.restoreToCount(save)
         }
 
@@ -168,22 +212,29 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         }
     }
 
-    /** The words' underlines, over the spotlight and its glow. */
+    /** The words' markers, over the spotlight and its glow. */
     private val boxesView = object : View(context) {
-        private val highlightStrokes = HashMap<Int, Paint>()
+        private val strokes = HashMap<Int, Paint>()
 
         override fun onDraw(canvas: Canvas) {
             val only = outlined
             for ((i, color) in highlights) {
                 val box = boxes.getOrNull(i) ?: continue
                 if (only != null && i !in only) continue
-                val paint = highlightStrokes.getOrPut(color) {
-                    strokePaint(color, dp(UNDERLINE_STROKE_DP))
+                if (markerStyle == WordMarkerStyle.UNDERLINE) {
+                    val paint = strokes.getOrPut(color) {
+                        strokePaint(color, dp(UNDERLINE_STROKE_DP))
+                    }
+                    drawWordUnderline(
+                        canvas, box, paint,
+                        dp(UNDERLINE_OFFSET_DP), dp(UNDERLINE_END_INSET_DP),
+                    )
+                } else {
+                    val paint = strokes.getOrPut(color) {
+                        strokePaint(color, dp(BOX_STROKE_DP))
+                    }
+                    strokeBox(canvas, box, paint, boxRadius)
                 }
-                drawWordUnderline(
-                    canvas, box, paint,
-                    dp(UNDERLINE_OFFSET_DP), dp(UNDERLINE_END_INSET_DP),
-                )
             }
         }
     }
@@ -198,7 +249,7 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
     /** The boxes shown now. */
     val shownBoxes: List<TapLookupGeometry.WordBox> get() = boxes
 
-    /** The boxes whose underlines are drawn now. */
+    /** The boxes whose markers are drawn now. */
     val outlinedBoxes: List<TapLookupGeometry.WordBox>
         get() = outlined?.let { only -> boxes.filterIndexed { i, _ -> i in only } } ?: boxes
 
@@ -210,8 +261,8 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         showHighlight()
     }
 
-    /** Underline only the boxes in [colors], each with its own color; boxes
-     *  without one draw nothing. Null clears every box's highlight. */
+    /** Draw markers only for the boxes in [colors], each with its own color;
+     *  boxes without one draw nothing. Null clears every box's highlight. */
     fun setHighlights(colors: Map<Int, Int>?) {
         val next = colors.orEmpty()
         if (highlights == next) return
@@ -219,7 +270,7 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         boxesView.invalidate()
     }
 
-    /** Draw the underlines of the boxes at [only] alone, the others' hidden
+    /** Draw the markers of the boxes at [only] alone, the others' hidden
      *  (they stay where they are, and a tap still finds them); every box's
      *  for null. */
     fun setOutlined(only: Set<Int>?) {
@@ -228,8 +279,8 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         boxesView.invalidate()
     }
 
-    /** Dim the game around the box at [index] and set the glow along its
-     *  underline, or neither for none. */
+    /** Dim the game around the box at [index] and set the glow around it,
+     *  or neither for none. */
     fun setHighlight(index: Int?) {
         if (highlighted == index) return
         highlighted = index
@@ -245,10 +296,11 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         const val UNDERLINE_STROKE_DP = 2.5f
         const val UNDERLINE_OFFSET_DP = 2.5f
         const val UNDERLINE_END_INSET_DP = 1.5f
+        const val BOX_STROKE_DP = 2f
         const val BOX_RADIUS_DP = 4f
 
-        /** The paint every word's underline is stroked with, [widthPx] wide
-         *  in the canvas's own units. */
+        /** The paint every word's marker is stroked with, [widthPx] wide in
+         *  the canvas's own units. */
         fun strokePaint(accent: Int, widthPx: Float) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
@@ -256,11 +308,24 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
             color = accent
         }
 
-        /** One word's underline: the one drawing of a word of Definitions.
-         *  This view draws its words with it, and so does the camera's live
-         *  preview, which rasterizes each word's underline and warps it with
+        /** One word's box, stroked: the box drawing of a word of Definitions.
+         *  This view draws its boxes with it, and so does the camera's live
+         *  preview, which rasterizes each word's marker and warps it with
          *  the tracked frame
-         *  ([com.playtranslate.camera.render.rasterizeWordUnderlines]), so a
+         *  ([com.playtranslate.camera.render.rasterizeWordMarkers]), so a
+         *  word looks the same live and in a review. */
+        fun strokeBox(canvas: Canvas, box: TapLookupGeometry.WordBox, stroke: Paint, radius: Float) {
+            val save = canvas.save()
+            if (box.angleDeg != 0f) canvas.rotate(box.angleDeg, box.pivotX, box.pivotY)
+            canvas.drawRoundRect(box.rect, radius, radius, stroke)
+            canvas.restoreToCount(save)
+        }
+
+        /** One word's underline: the underline drawing of a word of
+         *  Definitions. This view draws its underlines with it, and so does
+         *  the camera's live preview, which rasterizes each word's marker and
+         *  warps it with the tracked frame
+         *  ([com.playtranslate.camera.render.rasterizeWordMarkers]), so a
          *  word looks the same live and in a review. */
         fun drawWordUnderline(
             canvas: Canvas,

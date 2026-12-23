@@ -394,7 +394,7 @@ internal class CaptureOverlayLayer(
      *  size check). A session already up (a re-bind of the same capture)
      *  loads the lines again and keeps its card where the word survives. */
     private fun buildWords(host: LookupHost, d: OneShotOverlayData, src: SourceLangId) {
-        val view = wordsView ?: WordBoxesView(context).also {
+        val view = wordsView ?: WordBoxesView(context, prefs.wordMarkerStyle).also {
             wordsView = it
             addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             scrimHolder?.let { holder ->

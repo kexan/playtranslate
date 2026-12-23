@@ -16,7 +16,9 @@ import com.playtranslate.OcrManager
 import com.playtranslate.OcrTokenScope
 import com.playtranslate.OneShotOverlayData
 import com.playtranslate.OverlayMode
+import com.playtranslate.Prefs
 import com.playtranslate.R
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.camera.render.FrozenLookupScene
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.TextSegment
@@ -255,6 +257,14 @@ class FrozenReviewDefinitionsTest {
         assertEquals(330f + padY, box.bottom, 0.5f)
         assertFalse("the tool was never asked to paint its own", "show" in presenter.calls || "update" in presenter.calls)
         assertEquals("and whatever it had over the frame is taken down", "hide", presenter.calls.last())
+    }
+
+    @Test fun `the word marker style preference reaches the review's boxes`() {
+        Prefs(ctx).wordMarkerStyle = WordMarkerStyle.UNDERLINE
+        open(OverlayMode.DEFINITIONS)
+        land(auLine(hello, left = 200, top = 600))
+
+        assertEquals(WordMarkerStyle.UNDERLINE, boxesView()!!.markerStyle)
     }
 
     @Test fun `in the tool's own modes its presenter paints and no word is boxed`() {
