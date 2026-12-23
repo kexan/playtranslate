@@ -434,6 +434,23 @@ class MagnifierLensLoadMoreTest {
         assertEquals(0, lens.scrollYForTest())
     }
 
+    @Test fun `a Keep rebind of a single section keeps the offset`() {
+        lens.setDefinitions(primary)
+        lens.layoutRowsForTest(3000)
+        settle()
+        lens.scrollToForTest(SCROLLED)
+        assertEquals("precondition: the single section is scrolled", SCROLLED, lens.scrollYForTest())
+
+        lens.setDefinitions(primary, scroll = LensScroll.Keep)
+        settle()
+
+        assertEquals(
+            "a Jiten controls republish must not reset a scrolled single-section lens",
+            SCROLLED,
+            lens.scrollYForTest(),
+        )
+    }
+
     @Test fun `a controller cursor on the row lands on the revealed row`() {
         lens.setSplitDefinitions(primary, emptyList(), false, LensLoadMore(2))
         val first = laidOut()

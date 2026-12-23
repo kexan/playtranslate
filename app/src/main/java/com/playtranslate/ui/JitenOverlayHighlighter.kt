@@ -67,12 +67,22 @@ internal enum class JitenUpdateCheck {
 }
 
 /**
- * One highlight load's colors, plus a check that the account session and
- * eligibility they were resolved under are still current at publication.
- * [isCurrent] is false for [EMPTY] and catches non-cancellation failures.
+ * One highlight load's colors, plus whether the Jiten palette is active
+ * (eligible and current) or the surface should fall back to plain accent
+ * markers, each box slot's Jiten identity for identity-bound per-word
+ * updates, and a check that the account session and eligibility they were
+ * resolved under are still current at publication. [isCurrent] is false for
+ * [EMPTY] and catches non-cancellation failures. A result built with colors
+ * defaults to an active palette; an authoritative all-neutral result passes
+ * `paletteActive = true` with no colors.
  */
 internal class JitenHighlightResult(
     val colors: Map<Pair<Int, Int>, Int>,
+    val paletteActive: Boolean = colors.isNotEmpty(),
+    /** The identity each classified box slot resolved under, keyed by
+     *  `(lineIndex, tokenIndex)`, so an immediate review/add update recolors
+     *  only the exact identity's slots. */
+    val identitiesBySlot: Map<Pair<Int, Int>, JitenWordIdentity> = emptyMap(),
     private val current: suspend () -> Boolean = { false },
 ) {
     suspend fun isCurrent(): Boolean = try {
@@ -84,7 +94,7 @@ internal class JitenHighlightResult(
     }
 
     companion object {
-        val EMPTY = JitenHighlightResult(emptyMap())
+        val EMPTY = JitenHighlightResult(emptyMap(), paletteActive = false)
     }
 }
 
@@ -270,6 +280,10 @@ internal class JitenOverlayHighlighter(
             }
         }
         if (slotsByIdentity.isEmpty()) return JitenHighlightResult.EMPTY
+        val identitiesBySlot = LinkedHashMap<Pair<Int, Int>, JitenWordIdentity>()
+        for ((identity, slots) in slotsByIdentity) {
+            for (slot in slots) identitiesBySlot[slot] = identity
+        }
 
         val repo = repository ?: JitenRepository.get(appContext)
         val session = repo.session() ?: return JitenHighlightResult.EMPTY
@@ -281,17 +295,26 @@ internal class JitenOverlayHighlighter(
         }
 
         val colors = LinkedHashMap<Pair<Int, Int>, Int>()
+        var authoritative = false
         for ((identity, slots) in slotsByIdentity) {
             val snapshot = resolved[identity]?.snapshot ?: continue
             // A state read that failed (or was superseded) leaves a
             // non-authoritative cached snapshot; leave the word
             // unhighlighted rather than paint a possibly stale cached color.
             if (!snapshot.authoritative) continue
+            authoritative = true
             val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
             for (slot in slots) colors[slot] = color
         }
-        if (colors.isEmpty()) return JitenHighlightResult.EMPTY
-        return JitenHighlightResult(colors) {
+        // No authoritative state was read (resolver/state failure or stale
+        // cache): Jiten styling is unavailable, so the overlay falls back to
+        // plain accent markers for every word.
+        if (!authoritative) return JitenHighlightResult.EMPTY
+        return JitenHighlightResult(
+            colors = colors,
+            paletteActive = true,
+            identitiesBySlot = identitiesBySlot,
+        ) {
             isEligible(sourceLangId) && repo.isAccountCurrent(session)
         }
     }

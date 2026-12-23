@@ -142,7 +142,7 @@ class JitenOverlayHighlighterTest {
         """{"resolved":[${rows.joinToString(",")}]}"""
 
     private fun lookupBatchBody(vararg rows: List<Int>): String =
-        """{"result":[${rows.joinToString(",") { row -> "[${row.joinToString(",")}]" }}]}"""
+        com.playtranslate.jiten.jitenLookupBatchBody(rows.toList())
 
     private fun line(): OcrManager.OcrLine =
         OcrManager.OcrLine(text = "x", bounds = Rect(0, 0, 10, 10))
@@ -295,6 +295,36 @@ class JitenOverlayHighlighterTest {
         )
         assertNull("mastered keeps the default accent", colors[1 to 2])
         assertTrue(result.isCurrent())
+        assertTrue("an eligible, current classification activates the palette", result.paletteActive)
+        assertEquals(
+            JitenWordIdentity(3, "食べる", "たべる", "食べる"),
+            result.identitiesBySlot[0 to 0],
+        )
+        assertEquals(
+            JitenWordIdentity(5, "見る", "みる", "見る"),
+            result.identitiesBySlot[1 to 0],
+        )
+        assertEquals("every classified slot carries its identity", 6, result.identitiesBySlot.size)
+    }
+
+    @Test fun `authoritative neutral states activate the palette with no colors`() = runBlocking {
+        configureKey()
+        val highlighter = highlighter { _, _ ->
+            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
+        }
+        val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
+        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
+        transport.respond(200, lookupBatchBody(listOf(5)))
+
+        val result = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+
+        assertTrue("mastered has no palette color", result.colors.isEmpty())
+        assertTrue("but Jiten styling is active and current", result.paletteActive)
+        assertTrue(result.isCurrent())
+        assertEquals(
+            mapOf((0 to 0) to JitenWordIdentity(3, "食べる", "たべる", "食べる")),
+            result.identitiesBySlot,
+        )
     }
 
     @Test fun `shared resolver pair surfaces reuse one echo and one state row`() = runBlocking {
@@ -352,12 +382,16 @@ class JitenOverlayHighlighterTest {
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
 
         configureKey()
-        assertTrue(highlighter.highlights(SourceLangId.EN, listOf(line()), tokens).colors.isEmpty())
+        val nonJa = highlighter.highlights(SourceLangId.EN, listOf(line()), tokens)
+        assertTrue(nonJa.colors.isEmpty())
+        assertFalse("non-JA falls back to accent markers", nonJa.paletteActive)
         assertEquals("non-JA never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
         prefs.jitenHighlightOverlay = false
-        assertTrue(highlighter.highlights(SourceLangId.JA, listOf(line()), tokens).colors.isEmpty())
+        val toggleOff = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+        assertTrue(toggleOff.colors.isEmpty())
+        assertFalse("overlay toggle off falls back to accent markers", toggleOff.paletteActive)
         assertEquals("overlay toggle off never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
@@ -369,7 +403,9 @@ class JitenOverlayHighlighterTest {
         )
         prefs.jitenShowStatus = true
         sp().edit().remove("jiten_api_key").commit()
-        assertTrue(highlighter.highlights(SourceLangId.JA, listOf(line()), tokens).colors.isEmpty())
+        val noKey = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+        assertTrue(noKey.colors.isEmpty())
+        assertFalse("no key falls back to accent markers", noKey.paletteActive)
         assertEquals("no key never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
     }
@@ -396,6 +432,7 @@ class JitenOverlayHighlighterTest {
         )
 
         assertTrue(result.colors.isEmpty())
+        assertFalse("no classified identity falls back to accent markers", result.paletteActive)
         assertTrue(transport.calls.isEmpty())
     }
 
@@ -408,14 +445,18 @@ class JitenOverlayHighlighterTest {
 
         transport.respond(500, """{"error":"down"}""")
         val callsBefore = transport.calls.size
-        assertTrue(highlighter.highlights(SourceLangId.JA, listOf(line()), tokens).colors.isEmpty())
+        val failedResolve = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+        assertTrue(failedResolve.colors.isEmpty())
+        assertFalse("a failed resolve falls back to accent markers", failedResolve.paletteActive)
         assertEquals(1, transport.calls.size - callsBefore)
 
         // Resolve succeeded, state read-back failed: no cached state to
         // highlight, so the boxes keep their default accent.
         transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
         transport.respond(500, """{"error":"down"}""")
-        assertTrue(highlighter.highlights(SourceLangId.JA, listOf(line()), tokens).colors.isEmpty())
+        val failedStates = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+        assertTrue(failedStates.colors.isEmpty())
+        assertFalse("a failed state read falls back to accent markers", failedStates.paletteActive)
     }
 
     @Test fun `a failed state refresh does not paint warm cached colors`() = runBlocking {
@@ -438,6 +479,7 @@ class JitenOverlayHighlighterTest {
         transport.respond(500, """{"error":"down"}""")
         val failed = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertTrue("non-authoritative cached colors are not painted", failed.colors.isEmpty())
+        assertFalse("a failed state refresh falls back to accent markers", failed.paletteActive)
         assertEquals(1, transport.calls.size - callsBefore)
         assertTrue(transport.last.url.endsWith("/reader/lookup-vocabulary"))
         assertFalse(failed.isCurrent())
@@ -530,6 +572,7 @@ class JitenOverlayHighlighterTest {
 
         val result = withTimeout(3000) { pending.await() }
         assertTrue("the old account's colors are not returned", result.colors.isEmpty())
+        assertFalse("an account-rotated batch falls back to accent markers", result.paletteActive)
     }
 
     @Test fun `eligibility changes emit on highlight toggle and account changes`() = runBlocking {

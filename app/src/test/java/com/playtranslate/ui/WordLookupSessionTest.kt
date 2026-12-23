@@ -2,6 +2,8 @@ package com.playtranslate.ui
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
 import android.hardware.input.InputManager
@@ -17,12 +19,14 @@ import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.MainActivity
 import com.playtranslate.OcrManager
 import com.playtranslate.Prefs
+import com.playtranslate.WordMarkerStyle
 import com.playtranslate.audio.FakeSpeech
 import com.playtranslate.audio.AudioRequest
 import com.playtranslate.R
 import com.playtranslate.displaySizePx
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.overlay.OverlayHost
@@ -51,6 +55,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowDisplayManager
 import org.robolectric.shadows.ShadowInputDevice
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.util.ReflectionHelpers
 import java.time.Duration
 
@@ -1080,12 +1085,25 @@ class WordLookupSessionTest {
 
     // ── Jiten highlights ────────────────────────────────────────────────
 
+    private val helloId = JitenWordIdentity(1, "hello", null, "hello")
+    private val worldId = JitenWordIdentity(2, "world", null, "world")
+    private val thirdId = JitenWordIdentity(3, "third", null, "third")
+    private val otherId = JitenWordIdentity(4, "other", null, "other")
+    private val wordsId = JitenWordIdentity(5, "words", null, "words")
+
+    private val helloWorldIdentities = mapOf(
+        (0 to 0) to helloId,
+        (0 to 1) to worldId,
+        (0 to 2) to thirdId,
+    )
+
     private fun highlightSession(
         jitenChanges: Flow<Unit>? = null,
         jitenUpdateEligible: (suspend (JitenSession) -> JitenUpdateCheck)? = null,
+        markerStyle: WordMarkerStyle = WordMarkerStyle.BOXES,
         highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult,
     ): Pair<WordLookupSession, WordBoxesView> {
-        val v = WordBoxesView(overlayThemedContext(ctx))
+        val v = WordBoxesView(overlayThemedContext(ctx), markerStyle)
         val s = WordLookupSession(
             kit = LookupLensKit.overGame(
                 context = ctx,
@@ -1107,8 +1125,53 @@ class WordLookupSessionTest {
         return s to v
     }
 
-    private fun colors(vararg pairs: Pair<Pair<Int, Int>, Int>): JitenHighlightResult =
-        JitenHighlightResult(mapOf(*pairs), current = { true })
+    private fun colors(
+        vararg pairs: Pair<Pair<Int, Int>, Int>,
+        identities: Map<Pair<Int, Int>, JitenWordIdentity> = helloWorldIdentities,
+    ): JitenHighlightResult =
+        JitenHighlightResult(
+            mapOf(*pairs),
+            paletteActive = true,
+            identitiesBySlot = identities,
+            current = { true },
+        )
+
+    private fun render(target: WordBoxesView): Bitmap {
+        target.measure(
+            View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY),
+        )
+        target.layout(0, 0, 1200, 800)
+        val bmp = Bitmap.createBitmap(1200, 800, Bitmap.Config.ARGB_8888)
+        target.draw(Canvas(bmp))
+        return bmp
+    }
+
+    /** Whether any pixel on the marker of [box] (its top edge for boxes,
+     *  its bottom edge or right edge for underlines) is painted. */
+    private fun hasMarker(target: WordBoxesView, box: TapLookupGeometry.WordBox): Boolean {
+        val bmp = render(target)
+        val density = target.resources.displayMetrics.density
+        val x = ((box.rect.left + box.rect.right) / 2f).toInt()
+        val y = box.rect.top.toInt()
+        for (dx in -2..2) for (dy in -3..3) {
+            if (Color.alpha(bmp.getPixel((x + dx).coerceIn(0, 1199), (y + dy).coerceIn(0, 799))) > 0) return true
+        }
+        if (target.markerStyle == WordMarkerStyle.UNDERLINE) {
+            val uy = kotlin.math.floor(box.rect.bottom - WordBoxesView.UNDERLINE_OFFSET_DP * density).toInt()
+            for (dx in -2..2) for (dy in -2..2) {
+                if (Color.alpha(bmp.getPixel((x + dx).coerceIn(0, 1199), (uy + dy).coerceIn(0, 799))) > 0) return true
+            }
+            if (box.vertical) {
+                val ux = kotlin.math.floor(box.rect.right - WordBoxesView.UNDERLINE_OFFSET_DP * density).toInt()
+                val vx = ((box.rect.top + box.rect.bottom) / 2f).toInt()
+                for (dx in -2..2) for (dy in -2..2) {
+                    if (Color.alpha(bmp.getPixel((ux + dx).coerceIn(0, 1199), (vx + dy).coerceIn(0, 799))) > 0) return true
+                }
+            }
+        }
+        return false
+    }
 
     private fun settleSession(s: WordLookupSession) {
         val deadline = System.currentTimeMillis() + 3000
@@ -1168,18 +1231,18 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights"),
             )
 
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(worldId, listOf(JitenStatusKind.DUE))
             assertEquals(
                 mapOf(0 to Color.RED, 1 to JITEN_COLOR_DUE),
                 v.field<Map<Int, Int>>("highlights"),
             )
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.MASTERED))
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.MASTERED))
             assertEquals(
                 "a neutral state removes that word's highlight",
                 mapOf(1 to JITEN_COLOR_DUE),
                 v.field<Map<Int, Int>>("highlights"),
             )
-            s.updateJitenHighlight("world", null)
+            s.updateJitenHighlight(worldId, null)
             assertTrue(
                 "null kinds removes the highlight",
                 v.field<Map<Int, Int>>("highlights").isEmpty(),
@@ -1252,6 +1315,7 @@ class WordLookupSessionTest {
             assertFalse(s.pending)
             assertFalse(s.hasCard)
             assertTrue(v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertFalse("a failed loader falls back to accent markers", v.field<Boolean>("paletteActive"))
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
         } finally {
             s.release()
@@ -1273,25 +1337,33 @@ class WordLookupSessionTest {
             awaitHighlight("loader ran") { called }
             repeat(10) { idle(); Thread.sleep(5) }
             assertTrue("ineligible colors are not painted", v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertFalse("ineligible colors fall back to accent markers", v.field<Boolean>("paletteActive"))
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
         } finally {
             s.release()
         }
     }
 
-    @Test fun `account or toggle invalidations clear shown colors and block in-flight colors`() {
+    @Test fun `account or toggle invalidations clear shown colors, block old batches, and reload fresh ones`() {
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val gate = CompletableDeferred<Unit>()
-        val started = CompletableDeferred<Unit>()
+        val secondStarted = CompletableDeferred<Unit>()
+        val thirdStarted = CompletableDeferred<Unit>()
         var call = 0
         val (s, v) = highlightSession(
             highlightLoader = { _, _ ->
-                if (++call == 1) {
-                    colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
-                } else {
-                    started.complete(Unit)
-                    withContext(NonCancellable) { gate.await() }
-                    colors((0 to 0) to Color.BLUE)
+                when (++call) {
+                    1 -> colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+                    2 -> {
+                        secondStarted.complete(Unit)
+                        withContext(NonCancellable) { gate.await() }
+                        colors((0 to 0) to Color.BLUE)
+                    }
+                    else -> {
+                        thirdStarted.complete(Unit)
+                        withContext(NonCancellable) { gate.await() }
+                        colors((0 to 0) to JITEN_COLOR_LEARNING)
+                    }
                 }
             },
             jitenChanges = changes,
@@ -1304,20 +1376,24 @@ class WordLookupSessionTest {
             }
 
             changes.tryEmit(Unit)
-            awaitHighlight("invalidation clears shown colors") {
-                v.field<Map<Int, Int>>("highlights").isEmpty() &&
+            awaitHighlight("invalidation falls back while the fresh batch starts") {
+                secondStarted.isCompleted &&
+                    v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    !v.field<Boolean>("paletteActive") &&
                     s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty()
             }
 
-            s.load(listOf(helloWorld), null, 0L)
-            settleSession(s)
-            awaitHighlight("in-flight loader starts") { started.isCompleted }
             changes.tryEmit(Unit)
-            repeat(10) { idle(); Thread.sleep(5) }
+            awaitHighlight("the second invalidation reloads again") { thirdStarted.isCompleted }
             gate.complete(Unit)
-            repeat(20) { idle(); Thread.sleep(5) }
-            assertTrue("an invalidated in-flight batch is not painted", v.field<Map<Int, Int>>("highlights").isEmpty())
-            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+            awaitHighlight("only the newest fresh batch paints") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+            }
+            assertTrue("the newest batch activates the palette", v.field<Boolean>("paletteActive"))
+            assertEquals(
+                mapOf((0 to 0) to JITEN_COLOR_LEARNING),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
         } finally {
             s.release()
         }
@@ -1345,9 +1421,13 @@ class WordLookupSessionTest {
             settleSession(s)
             awaitHighlight("batch loader starts") { started.isCompleted }
 
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.MASTERED))
-            assertEquals(mapOf(1 to JITEN_COLOR_DUE), v.field<Map<Int, Int>>("highlights"))
+            s.updateJitenHighlight(worldId, listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.MASTERED))
+            assertEquals(
+                "no identity map yet: updates recolor nothing and wait for the batch",
+                emptyMap<Int, Int>(),
+                v.field<Map<Int, Int>>("highlights"),
+            )
 
             gate.complete(Unit)
             awaitHighlight("batch merges around newer updates") {
@@ -1374,7 +1454,8 @@ class WordLookupSessionTest {
                 if (allowed) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.INELIGIBLE
             },
         ) { _, _ ->
-            colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+            if (allowed) colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+            else JitenHighlightResult.EMPTY
         }
         try {
             s.load(listOf(helloWorld), null, 0L)
@@ -1385,13 +1466,14 @@ class WordLookupSessionTest {
 
             allowed = false
             changes.tryEmit(Unit)
-            awaitHighlight("toggle off invalidation clears") {
+            awaitHighlight("toggle off invalidation clears and falls back") {
                 v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    !v.field<Boolean>("paletteActive") &&
                     s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty()
             }
 
             val epochBefore = s.field<Long>("highlightEpoch")
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), testSession)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), testSession)
             awaitHighlight("late update rejected while off") {
                 s.field<Long>("highlightEpoch") > epochBefore
             }
@@ -1399,16 +1481,17 @@ class WordLookupSessionTest {
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
 
             allowed = true
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING), testSession)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.LEARNING), testSession)
             awaitHighlight("an eligible update paints") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
             allowed = false
             val epochBeforeClear = s.field<Long>("highlightEpoch")
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE), testSession)
-            awaitHighlight("an ineligible update clears shown colors") {
+            s.updateJitenHighlight(worldId, listOf(JitenStatusKind.DUE), testSession)
+            awaitHighlight("an ineligible update clears shown colors and falls back") {
                 s.field<Long>("highlightEpoch") > epochBeforeClear &&
-                    v.field<Map<Int, Int>>("highlights").isEmpty()
+                    v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    !v.field<Boolean>("paletteActive")
             }
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
         } finally {
@@ -1420,6 +1503,7 @@ class WordLookupSessionTest {
         val sessionA = JitenSession(1L, "ak_A", "owner_a", 9, 0L)
         val sessionB = JitenSession(2L, "ak_B", "owner_b", 9, 0L)
         var allowedSession = sessionA
+        var reloadResult: JitenHighlightResult = colors((0 to 0) to JITEN_COLOR_NEW)
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val (s, v) = highlightSession(
             jitenChanges = changes,
@@ -1427,7 +1511,7 @@ class WordLookupSessionTest {
                 if (session == allowedSession) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
             },
         ) { _, _ ->
-            colors((0 to 0) to JITEN_COLOR_NEW)
+            reloadResult
         }
         try {
             s.load(listOf(helloWorld), null, 0L)
@@ -1436,27 +1520,30 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
 
-            // Rotate A -> B: invalidation clears the shown colors.
+            // Rotate A -> B: invalidation reloads; this fake has no active
+            // palette for B yet, so it falls back to accent markers.
             allowedSession = sessionB
+            reloadResult = JitenHighlightResult.EMPTY
             changes.tryEmit(Unit)
-            awaitHighlight("rotation clears A's colors") {
-                v.field<Map<Int, Int>>("highlights").isEmpty()
+            awaitHighlight("rotation clears A's colors and falls back") {
+                v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    !v.field<Boolean>("paletteActive")
             }
 
             // A late update from A must not validate against current B.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), sessionA)
             repeat(20) { idle(); Thread.sleep(5) }
             assertTrue("stale A update stays rejected", v.field<Map<Int, Int>>("highlights").isEmpty())
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
 
             // B's update paints the existing boxes with no reload.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.LEARNING), sessionB)
-            awaitHighlight("B's color paints without a reload") {
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.LEARNING), sessionB)
+            awaitHighlight("B's color paints without a new capture") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
 
             // With a validator wired, a session-less update is rejected too.
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(worldId, listOf(JitenStatusKind.DUE))
             repeat(10) { idle(); Thread.sleep(5) }
             assertEquals(
                 mapOf(0 to JITEN_COLOR_LEARNING),
@@ -1489,7 +1576,7 @@ class WordLookupSessionTest {
             // Stale A arrives while B's batch is in flight: B's batch must
             // neither be cancelled nor its epoch invalidated.
             val epochBefore = s.field<Long>("highlightEpoch")
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), sessionA)
             repeat(10) { idle(); Thread.sleep(5) }
             assertEquals("stale A does not clear/invalidate", epochBefore, s.field<Long>("highlightEpoch"))
 
@@ -1500,8 +1587,8 @@ class WordLookupSessionTest {
 
             // Stale A after B's colors are painted is also a no-op; so is a
             // session-less callback.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionA)
-            s.updateJitenHighlight("world", listOf(JitenStatusKind.LEARNING))
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), sessionA)
+            s.updateJitenHighlight(worldId, listOf(JitenStatusKind.LEARNING))
             repeat(20) { idle(); Thread.sleep(5) }
             assertEquals(
                 "B's painted colors stay",
@@ -1545,7 +1632,7 @@ class WordLookupSessionTest {
             // eligibility must be a no-op, not clear or cancel B's batch.
             val epochBefore = s.field<Long>("highlightEpoch")
             readFails = true
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionB)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), sessionB)
             repeat(10) { idle(); Thread.sleep(5) }
             assertEquals("unknown check leaves the epoch alone", epochBefore, s.field<Long>("highlightEpoch"))
 
@@ -1555,7 +1642,7 @@ class WordLookupSessionTest {
             }
 
             // A failed eligibility read after B painted is also a no-op.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE), sessionB)
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), sessionB)
             repeat(20) { idle(); Thread.sleep(5) }
             assertEquals(
                 mapOf(0 to JITEN_COLOR_NEW),
@@ -1586,7 +1673,11 @@ class WordLookupSessionTest {
             if (++loads == 1) {
                 colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
             } else {
-                colors((0 to 0) to JITEN_COLOR_NEW, (0 to 1) to JITEN_COLOR_NEW)
+                colors(
+                    (0 to 0) to JITEN_COLOR_NEW,
+                    (0 to 1) to JITEN_COLOR_NEW,
+                    identities = mapOf((0 to 0) to otherId, (0 to 1) to wordsId),
+                )
             }
         }
         try {
@@ -1604,7 +1695,7 @@ class WordLookupSessionTest {
             // A stale callback for the old word must be rejected while the
             // replacement tokenization is pending: its slot will belong to
             // another word.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE))
             repeat(5) { idle(); Thread.sleep(5) }
             assertTrue(
                 "no old-word highlight state recorded during pending",
@@ -1621,7 +1712,7 @@ class WordLookupSessionTest {
 
             // A late callback for a word no longer boxed cannot match a new
             // box at the same slot either.
-            s.updateJitenHighlight("hello", listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE))
             repeat(10) { idle(); Thread.sleep(5) }
             assertEquals(
                 mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_NEW),
@@ -1688,18 +1779,186 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
             val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenStateChanged)
+            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
             val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
 
-            callback("hello", listOf(JitenStatusKind.LEARNING), session)
+            callback(helloId, listOf(JitenStatusKind.LEARNING), session)
             awaitHighlight("the review state recolors the box") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
-            callback("world", listOf(JitenStatusKind.DUE), session)
+            callback(worldId, listOf(JitenStatusKind.DUE), session)
             awaitHighlight("another word recolors independently") {
                 v.field<Map<Int, Int>>("highlights") ==
                     mapOf(0 to JITEN_COLOR_LEARNING, 1 to JITEN_COLOR_DUE)
             }
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `fallback draws accent markers for all boxes in both styles while active neutral draws none`() {
+        for (style in listOf(WordMarkerStyle.BOXES, WordMarkerStyle.UNDERLINE)) {
+            var activeNeutral = false
+            val started = CompletableDeferred<Unit>()
+            val (s, v) = highlightSession(markerStyle = style) { _, _ ->
+                started.complete(Unit)
+                if (activeNeutral) {
+                    JitenHighlightResult(
+                        colors = emptyMap(),
+                        paletteActive = true,
+                        identitiesBySlot = helloWorldIdentities,
+                        current = { true },
+                    )
+                } else {
+                    JitenHighlightResult.EMPTY
+                }
+            }
+            try {
+                s.load(listOf(helloWorld), null, 0L)
+                settleSession(s)
+                awaitHighlight("$style fallback loader ran") { started.isCompleted }
+                awaitHighlight("$style falls back") { !v.field<Boolean>("paletteActive") }
+                for (box in v.shownBoxes) {
+                    assertTrue("$style fallback marker on ${box.surface}", hasMarker(v, box))
+                }
+
+                activeNeutral = true
+                s.load(listOf(helloWorld), null, 0L)
+                settleSession(s)
+                awaitHighlight("$style active neutral applied") { v.field<Boolean>("paletteActive") }
+                for (box in v.shownBoxes) {
+                    assertFalse("$style active neutral box unmarked on ${box.surface}", hasMarker(v, box))
+                }
+            } finally {
+                s.release()
+            }
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun `toggle changes recompute highlights off to fallback accent and on back to colors`() {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        var enabled = true
+        var calls = 0
+        val (s, v) = highlightSession(jitenChanges = changes) { _, _ ->
+            calls++
+            if (enabled) colors((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+            else JitenHighlightResult.EMPTY
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial colors applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE) &&
+                    v.field<Boolean>("paletteActive")
+            }
+            assertEquals(1, calls)
+
+            enabled = false
+            changes.tryEmit(Unit)
+            awaitHighlight("toggle off recomputes to fallback accent") {
+                calls >= 2 &&
+                    !v.field<Boolean>("paletteActive") &&
+                    v.field<Map<Int, Int>>("highlights").isEmpty()
+            }
+            assertTrue(
+                "fallback markers stay visible",
+                v.shownBoxes.all { hasMarker(v, it) },
+            )
+
+            enabled = true
+            changes.tryEmit(Unit)
+            awaitHighlight("toggle on recomputes palette colors") {
+                calls >= 3 &&
+                    v.field<Boolean>("paletteActive") &&
+                    v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
+            assertTrue(
+                "palette-colored markers draw",
+                v.shownBoxes.all { hasMarker(v, it) },
+            )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `same-surface alternative review recolors only its identity and neutral removes only its box`() {
+        val idA = JitenWordIdentity(10, "明日", "あした", "明日")
+        val idB = JitenWordIdentity(10, "明日", "あす", "明日")
+        val twice = line("明日 明日", 300, listOf(100, 120, 0, 400, 420))
+        val (s, v) = highlightSession { _, _ ->
+            JitenHighlightResult(
+                colors = mapOf(
+                    (0 to 0) to JITEN_COLOR_NEW,
+                    (0 to 1) to JITEN_COLOR_LEARNING,
+                ),
+                paletteActive = true,
+                identitiesBySlot = mapOf((0 to 0) to idA, (0 to 1) to idB),
+                current = { true },
+            )
+        }
+        try {
+            s.load(listOf(twice), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial same-surface colors applied") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_LEARNING)
+            }
+            val lookup = s.field<DragLookupController>("lookup")
+            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
+
+            callback(idB, listOf(JitenStatusKind.DUE), session)
+            awaitHighlight("the alternative's review recolors only its slot") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_DUE)
+            }
+            assertEquals(
+                mapOf((0 to 0) to JITEN_COLOR_NEW, (0 to 1) to JITEN_COLOR_DUE),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+
+            callback(idA, listOf(JitenStatusKind.MASTERED), session)
+            awaitHighlight("neutral removes only that identity's box") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(1 to JITEN_COLOR_DUE)
+            }
+            assertEquals(
+                mapOf((0 to 1) to JITEN_COLOR_DUE),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `identity updates do not recolor when the slot identity map has not loaded`() {
+        val (s, v) = highlightSession { _, _ ->
+            JitenHighlightResult(
+                colors = mapOf((0 to 0) to JITEN_COLOR_NEW),
+                paletteActive = true,
+                current = { true },
+            )
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial color applied without identities") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+            val lookup = s.field<DragLookupController>("lookup")
+            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
+
+            callback(helloId, listOf(JitenStatusKind.DUE), session)
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals(
+                "no identity map means no recolor (never matched by surface)",
+                mapOf(0 to JITEN_COLOR_NEW),
+                v.field<Map<Int, Int>>("highlights"),
+            )
         } finally {
             s.release()
         }

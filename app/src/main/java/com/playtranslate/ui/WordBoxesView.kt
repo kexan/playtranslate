@@ -21,8 +21,10 @@ import kotlin.math.min
 /**
  * The word markers of a capture's Definitions presentation: a rounded box
  * around or a rounded underline beneath every styled word in its highlight
- * color (the palette left unmarked words with no color, so they draw
- * nothing) while the boxes themselves stay invisible hit targets; the game
+ * color (the palette leaves unmarked words with no color, so they draw
+ * nothing; when Jiten styling is unavailable or off, every word draws the
+ * ordinary accent marker instead) while the boxes themselves stay invisible
+ * hit targets; the game
  * dimmed around the highlighted box with a hole its shape (the spotlight),
  * and an accent glow outside that box (boxes style) or along that word's
  * underline (underline style) over the scrim; no fill. While a word's card is
@@ -47,8 +49,14 @@ internal class WordBoxesView(
 
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
 
-    /** Per-box marker colors by index; boxes without one draw no marker. */
+    /** Per-box marker colors by index; with [paletteActive] true, boxes
+     *  without one draw no marker. */
     private var highlights: Map<Int, Int> = emptyMap()
+
+    /** True when Jiten's palette owns the markers (only styles with a color
+     *  draw); false when Jiten styling is unavailable or off, so every box
+     *  draws the ordinary accent marker. */
+    private var paletteActive: Boolean = true
 
     /** The box the spotlight leaves undimmed and the glow is around, or
      *  none (no dimming, no glow). */
@@ -218,23 +226,34 @@ internal class WordBoxesView(
 
         override fun onDraw(canvas: Canvas) {
             val only = outlined
+            if (!paletteActive) {
+                for (i in boxes.indices) {
+                    if (only != null && i !in only) continue
+                    drawMarker(canvas, boxes[i], accent)
+                }
+                return
+            }
             for ((i, color) in highlights) {
                 val box = boxes.getOrNull(i) ?: continue
                 if (only != null && i !in only) continue
-                if (markerStyle == WordMarkerStyle.UNDERLINE) {
-                    val paint = strokes.getOrPut(color) {
-                        strokePaint(color, dp(UNDERLINE_STROKE_DP))
-                    }
-                    drawWordUnderline(
-                        canvas, box, paint,
-                        dp(UNDERLINE_OFFSET_DP), dp(UNDERLINE_END_INSET_DP),
-                    )
-                } else {
-                    val paint = strokes.getOrPut(color) {
-                        strokePaint(color, dp(BOX_STROKE_DP))
-                    }
-                    strokeBox(canvas, box, paint, boxRadius)
+                drawMarker(canvas, box, color)
+            }
+        }
+
+        private fun drawMarker(canvas: Canvas, box: TapLookupGeometry.WordBox, color: Int) {
+            if (markerStyle == WordMarkerStyle.UNDERLINE) {
+                val paint = strokes.getOrPut(color) {
+                    strokePaint(color, dp(UNDERLINE_STROKE_DP))
                 }
+                drawWordUnderline(
+                    canvas, box, paint,
+                    dp(UNDERLINE_OFFSET_DP), dp(UNDERLINE_END_INSET_DP),
+                )
+            } else {
+                val paint = strokes.getOrPut(color) {
+                    strokePaint(color, dp(BOX_STROKE_DP))
+                }
+                strokeBox(canvas, box, paint, boxRadius)
             }
         }
     }
@@ -261,12 +280,16 @@ internal class WordBoxesView(
         showHighlight()
     }
 
-    /** Draw markers only for the boxes in [colors], each with its own color;
-     *  boxes without one draw nothing. Null clears every box's highlight. */
-    fun setHighlights(colors: Map<Int, Int>?) {
+    /** With [paletteActive] true, draw markers only for the boxes in
+     *  [colors], each with its own color; boxes without one draw nothing.
+     *  With [paletteActive] false (Jiten styling unavailable or off), draw
+     *  the ordinary accent marker for every box, [colors] ignored. Null
+     *  clears every box's highlight. */
+    fun setHighlights(colors: Map<Int, Int>?, paletteActive: Boolean = true) {
         val next = colors.orEmpty()
-        if (highlights == next) return
+        if (highlights == next && this.paletteActive == paletteActive) return
         highlights = next
+        this.paletteActive = paletteActive
         boxesView.invalidate()
     }
 

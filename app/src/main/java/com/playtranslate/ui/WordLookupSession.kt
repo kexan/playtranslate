@@ -6,6 +6,7 @@ import android.view.KeyEvent
 import com.playtranslate.OcrManager
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.language.TextOrientation
 import com.playtranslate.language.TokenSpan
 import kotlinx.coroutines.CancellationException
@@ -78,8 +79,9 @@ internal class WordLookupSession(
      *  those keys unhandled on the card. */
     onShoulderKey: ((toRight: Boolean) -> Unit)? = null,
     /** Loads the Jiten highlight colors of the boxed tokens, keyed by
-     *  `(lineIndex, tokenIndex)`. Runs off the boxes' critical path, after
-     *  they land; absence or failure leaves words unhighlighted. */
+     *  `(lineIndex, tokenIndex)`, and whether the palette is active or the
+     *  overlay falls back to accent markers. Runs off the boxes' critical
+     *  path, after they land; absence or failure leaves every word accented. */
     private val jitenHighlights:
         (suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult)? = null,
     /** Changes that invalidate shown Jiten highlights (account rotation or
@@ -109,9 +111,23 @@ internal class WordLookupSession(
      *  different word that shares its slot after a reload. */
     private val tokenHighlightSurfaces = HashMap<Pair<Int, Int>, String>()
 
-    /** Per-token version of the last [updateJitenHighlight] touch, including
-     *  an explicit clear, so a batch that started earlier cannot overwrite
-     *  it when it lands. */
+    /** The Jiten identity each box slot was classified under by the latest
+     *  batch, so immediate review/add updates recolor only exact identity
+     *  matches (never another word sharing the same surface). */
+    private val tokenIdentities = HashMap<Pair<Int, Int>, JitenWordIdentity>()
+
+    /** Immediate identity updates received before the first batch loaded
+     *  the slot identities; applied to matching slots when it lands. */
+    private val pendingIdentityUpdates = HashMap<JitenWordIdentity, Pair<Long, Int?>>()
+
+    /** True when the latest Jiten batch was eligible and current, so only
+     *  its palette colors draw; false draws the ordinary accent markers for
+     *  every box (unavailable/disabled/failed/stale). */
+    private var jitenPaletteActive = false
+
+    /** Per-token version of the last identity update, including an explicit
+     *  clear, so a batch that started earlier cannot overwrite it when it
+     *  lands. */
     private val tokenHighlightVersions = HashMap<Pair<Int, Int>, Long>()
     private var highlightVersion = 0L
 
@@ -173,13 +189,13 @@ internal class WordLookupSession(
         lookup.onSettled = { onCardGone() }
         lookup.onLaunching = { starting -> onLaunching(starting) }
         lookup.onLaunched = { kind -> onLaunched(kind) }
-        lookup.onJitenStateChanged = { surface, kinds, session ->
-            updateJitenHighlight(surface, kinds, session)
+        lookup.onJitenIdentityStateChanged = { identity, kinds, session ->
+            updateJitenHighlight(identity, kinds, session)
         }
         jitenChanges?.let { changes ->
             changesJob = scope.launch {
                 try {
-                    changes.collect { clearJitenHighlights() }
+                    changes.collect { onJitenChanges() }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
@@ -203,6 +219,9 @@ internal class WordLookupSession(
         tokenHighlights = emptyMap()
         tokenHighlightSurfaces.clear()
         tokenHighlightVersions.clear()
+        tokenIdentities.clear()
+        pendingIdentityUpdates.clear()
+        jitenPaletteActive = false
         this.lines = lines
         lookup.setFrame(screenshotPath, capturedAtMs)
         pending = true
@@ -234,6 +253,11 @@ internal class WordLookupSession(
             val batchSurfaces =
                 boxes.associate { (it.lineIndex to it.tokenIndex) to it.surface }
             view.setBoxes(boxes)
+            // Until a current Jiten batch says otherwise, every box carries
+            // the ordinary accent marker: no key, non-JA, toggle off, a
+            // failed/stale lookup or an in-flight batch must never leave the
+            // words' tap targets invisible.
+            applyHighlights()
             // The selection is an index, and it means the card's word only
             // while the box there is the one the card opened on. Another
             // read (the frame read again by another OCR tool, a card opened
@@ -242,33 +266,79 @@ internal class WordLookupSession(
             // under it ([relocate]).
             if (selected?.let { boxes.getOrNull(it) } == cardBox) showSelection() else closeCard()
             onBoxesSettled(boxes.isNotEmpty())
-            val loader = jitenHighlights ?: return@launch
             if (closed || thisLoad != loadId) return@launch
-            highlightsJob = scope.launch {
-                val batch = try {
-                    loader(this@WordLookupSession.lines, tokens)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Throwable) {
-                    JitenHighlightResult.EMPTY
-                }
-                if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
-                if (batch.colors.isEmpty()) return@launch
-                if (!batch.isCurrent()) return@launch
-                if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
-                val merged = tokenHighlights.toMutableMap()
-                val mergedSurfaces = tokenHighlightSurfaces.toMutableMap()
-                for ((key, color) in batch.colors) {
-                    if ((tokenHighlightVersions[key] ?: 0L) > batchVersion) continue
-                    val surface = batchSurfaces[key] ?: continue
-                    merged[key] = color
-                    mergedSurfaces[key] = surface
-                }
-                tokenHighlights = merged
-                tokenHighlightSurfaces.clear()
-                tokenHighlightSurfaces.putAll(mergedSurfaces)
-                applyHighlights()
+            requestJitenHighlights(thisLoad, batchEpoch, batchVersion, batchSurfaces)
+        }
+    }
+
+    /** Load a fresh Jiten batch for the current lines/tokens/boxes, guarded
+     *  by [thisLoad], [batchEpoch] and [batchVersion]. Cancels the prior
+     *  highlight job; the latest request's result is the only one that may
+     *  paint. */
+    private fun requestJitenHighlights(
+        thisLoad: Long = loadId,
+        batchEpoch: Long = highlightEpoch,
+        batchVersion: Long = highlightVersion,
+        batchSurfaces: Map<Pair<Int, Int>, String> =
+            boxes.associate { (it.lineIndex to it.tokenIndex) to it.surface },
+    ) {
+        highlightsJob?.cancel()
+        highlightsJob = null
+        val loader = jitenHighlights ?: return
+        if (closed || pending || thisLoad != loadId || boxes.isEmpty()) return
+        val linesAtRequest = lines
+        val tokensAtRequest = lineTokens
+        highlightsJob = scope.launch {
+            val batch = try {
+                loader(linesAtRequest, tokensAtRequest)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                JitenHighlightResult.EMPTY
             }
+            if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
+            if (!batch.paletteActive) {
+                jitenPaletteActive = false
+                applyHighlights()
+                return@launch
+            }
+            if (!batch.isCurrent()) {
+                jitenPaletteActive = false
+                applyHighlights()
+                return@launch
+            }
+            if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
+            val merged = tokenHighlights.toMutableMap()
+            val mergedSurfaces = tokenHighlightSurfaces.toMutableMap()
+            for ((key, color) in batch.colors) {
+                if ((tokenHighlightVersions[key] ?: 0L) > batchVersion) continue
+                val surface = batchSurfaces[key] ?: continue
+                merged[key] = color
+                mergedSurfaces[key] = surface
+            }
+            for ((slot, identity) in batch.identitiesBySlot) {
+                val pending = pendingIdentityUpdates[identity] ?: continue
+                if (pending.first <= batchVersion) continue
+                if ((tokenHighlightVersions[slot] ?: 0L) > pending.first) continue
+                tokenHighlightVersions[slot] = pending.first
+                val surface = batchSurfaces[slot] ?: continue
+                val color = pending.second
+                if (color == null) {
+                    merged.remove(slot)
+                    mergedSurfaces.remove(slot)
+                } else {
+                    merged[slot] = color
+                    mergedSurfaces[slot] = surface
+                }
+            }
+            tokenHighlights = merged
+            tokenHighlightSurfaces.clear()
+            tokenHighlightSurfaces.putAll(mergedSurfaces)
+            tokenIdentities.clear()
+            tokenIdentities.putAll(batch.identitiesBySlot)
+            pendingIdentityUpdates.clear()
+            jitenPaletteActive = true
+            applyHighlights()
         }
     }
 
@@ -308,24 +378,27 @@ internal class WordLookupSession(
 
     /** Stroke each box with the cached Jiten color of its token; boxes
      *  without one, or whose word no longer matches the color's surface,
-     *  draw no underline. */
+     *  draw no palette marker. When the Jiten palette is inactive every box
+     *  draws the ordinary accent marker instead. */
     private fun applyHighlights() {
         val colors = boxes.mapIndexedNotNull { idx, b ->
             val key = b.lineIndex to b.tokenIndex
             val color = tokenHighlights[key]
             if (color != null && tokenHighlightSurfaces[key] == b.surface) idx to color else null
         }.toMap()
-        view.setHighlights(colors)
+        view.setHighlights(colors, jitenPaletteActive)
     }
 
-    /** A Jiten state change for the word [surface] (a review, a status
-     *  action): recolor every box showing that surface, or drop their
-     *  highlight for null/[kinds] with no highlight color. Newer than any
-     *  batch already in flight, including an explicit clear. Revalidates
+    /** A Jiten state change for the word [identity] (a review, a status
+     *  action): recolor only the boxes whose exact identity matches, or drop
+     *  their highlight for null/[kinds] with no highlight color. Newer than
+     *  any batch already in flight, including an explicit clear. Never
+     *  matches by surface alone; with no identity map loaded yet it records
+     *  the update and recolors nothing immediately. Revalidates
      *  eligibility/account when a validator is wired, and ignores stale
      *  boxes while a tokenization is pending or a reload has moved on. */
     fun updateJitenHighlight(
-        surface: String,
+        identity: JitenWordIdentity,
         kinds: List<JitenStatusKind>?,
         session: JitenSession? = null,
     ) {
@@ -336,7 +409,7 @@ internal class WordLookupSession(
         if (check != null && session == null) return
         val requestVersion = ++highlightVersion
         if (check == null) {
-            applyJitenHighlightUpdate(surface, kinds, requestVersion)
+            applyJitenHighlightUpdate(identity, kinds, requestVersion)
             return
         }
         val producingSession = session ?: return
@@ -355,8 +428,9 @@ internal class WordLookupSession(
             }
             when (checkResult) {
                 JitenUpdateCheck.ALLOWED ->
-                    applyJitenHighlightUpdate(surface, kinds, requestVersion)
-                // Toggle/key eligibility confirmed off: clear shown colors.
+                    applyJitenHighlightUpdate(identity, kinds, requestVersion)
+                // Toggle/key eligibility confirmed off: drop colors and fall
+                // back to ordinary accent markers.
                 JitenUpdateCheck.INELIGIBLE -> clearJitenHighlights()
                 // A stale account's update, or an unreadable eligibility
                 // check, is a no-op: it must not erase or cancel colors
@@ -368,18 +442,22 @@ internal class WordLookupSession(
     }
 
     private fun applyJitenHighlightUpdate(
-        surface: String,
+        identity: JitenWordIdentity,
         kinds: List<JitenStatusKind>?,
         version: Long,
     ) {
         if (closed || pending) return
         val color = kinds?.let { jitenBoxHighlightColor(it) }
+        if (tokenIdentities.isEmpty()) {
+            pendingIdentityUpdates[identity] = version to color
+            return
+        }
         var changed = false
         var updated: MutableMap<Pair<Int, Int>, Int>? = null
         var updatedSurfaces: MutableMap<Pair<Int, Int>, String>? = null
         for (box in boxes) {
-            if (box.surface != surface) continue
             val key = box.lineIndex to box.tokenIndex
+            if (tokenIdentities[key] != identity) continue
             if ((tokenHighlightVersions[key] ?: 0L) > version) continue
             tokenHighlightVersions[key] = version
             if (color == null) {
@@ -391,12 +469,12 @@ internal class WordLookupSession(
                     surfaces.remove(key)
                     changed = true
                 }
-            } else if (tokenHighlights[key] != color || tokenHighlightSurfaces[key] != surface) {
+            } else if (tokenHighlights[key] != color || tokenHighlightSurfaces[key] != box.surface) {
                 val map = updated ?: tokenHighlights.toMutableMap().also { updated = it }
                 val surfaces =
                     updatedSurfaces ?: tokenHighlightSurfaces.toMutableMap().also { updatedSurfaces = it }
                 map[key] = color
-                surfaces[key] = surface
+                surfaces[key] = box.surface
                 changed = true
             }
         }
@@ -408,8 +486,19 @@ internal class WordLookupSession(
         if (changed) applyHighlights()
     }
 
+    /** An account or highlight-toggle change: clear every Jiten highlight,
+     *  invalidate the batch in flight, fall back to accent markers, and
+     *  recompute a fresh batch for the current capture (unless still
+     *  tokenizing, where [load]'s continuation requests it). */
+    private fun onJitenChanges() {
+        if (closed) return
+        clearJitenHighlights()
+        if (!closed && !pending) requestJitenHighlights()
+    }
+
     /** Clear every Jiten highlight and invalidate a batch in flight (account
-     *  rotation/disconnect or the highlight toggle being switched off). */
+     *  rotation/disconnect or the highlight toggle being switched off),
+     *  leaving the ordinary accent markers for every word. */
     private fun clearJitenHighlights() {
         if (closed) return
         highlightEpoch++
@@ -418,7 +507,9 @@ internal class WordLookupSession(
         tokenHighlights = emptyMap()
         tokenHighlightSurfaces.clear()
         tokenHighlightVersions.clear()
-        view.setHighlights(emptyMap())
+        pendingIdentityUpdates.clear()
+        jitenPaletteActive = false
+        applyHighlights()
     }
 
     /** The box of the word [surface] nearest to ([x], [y]), no farther from
@@ -625,9 +716,13 @@ internal class WordLookupSession(
         tokenHighlights = emptyMap()
         tokenHighlightSurfaces.clear()
         tokenHighlightVersions.clear()
-        view.setHighlights(emptyMap())
+        tokenIdentities.clear()
+        pendingIdentityUpdates.clear()
+        jitenPaletteActive = false
+        view.setHighlights(emptyMap(), paletteActive = true)
         pending = false
         lookup.onJitenStateChanged = null
+        lookup.onJitenIdentityStateChanged = null
         lookup.destroy()
     }
 

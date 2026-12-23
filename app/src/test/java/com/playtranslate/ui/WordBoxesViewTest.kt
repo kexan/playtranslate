@@ -7,8 +7,10 @@ import android.graphics.Color
 import android.graphics.RectF
 import android.view.View
 import androidx.test.core.app.ApplicationProvider
+import com.playtranslate.R
 import com.playtranslate.WordMarkerStyle
 import com.playtranslate.overlayThemedContext
+import com.playtranslate.themeColor
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
@@ -35,6 +37,7 @@ class WordBoxesViewTest {
     private val view = WordBoxesView(ctx)
     private val underlined = WordBoxesView(ctx, WordMarkerStyle.UNDERLINE)
     private val density = ctx.resources.displayMetrics.density
+    private val accent = ctx.themeColor(R.attr.ptAccent)
 
     private fun word(left: Float, surface: String) =
         TapLookupGeometry.WordBox(0, 0, 0, surface, RectF(left, 100f, left + 100f, 160f))
@@ -165,6 +168,58 @@ class WordBoxesViewTest {
             if (Color.alpha(bmp.getPixel(x, y)) > scrim) glowOverScrim = true
         }
         assertTrue("the box glow lies over the scrim outside the box", glowOverScrim)
+    }
+
+    @Test fun `fallback palette draws the accent marker for every box in boxes style and setOutlined still restricts it`() {
+        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        view.setHighlights(emptyMap(), paletteActive = false)
+
+        assertColor(accent, edgePixel(view, 100))
+        assertColor(accent, edgePixel(view, 400))
+
+        view.setOutlined(setOf(1))
+        assertEquals("the other word's fallback marker is hidden", 0, edgeAlpha(view, 100))
+        assertColor(accent, edgePixel(view, 400))
+    }
+
+    @Test fun `fallback palette draws the accent marker for every box in underline style`() {
+        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        underlined.setHighlights(emptyMap(), paletteActive = false)
+
+        assertColor(accent, underlinePixel(underlined, 100))
+        assertColor(accent, underlinePixel(underlined, 400))
+    }
+
+    @Test fun `active palette with neutral colors draws no marker in either style`() {
+        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        view.setHighlights(emptyMap(), paletteActive = true)
+        assertEquals(0, edgeAlpha(view, 100))
+        assertEquals(0, edgeAlpha(view, 400))
+
+        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        underlined.setHighlights(emptyMap(), paletteActive = true)
+        assertEquals(0, underlineAlpha(underlined, 100))
+        assertEquals(0, underlineAlpha(underlined, 400))
+    }
+
+    @Test fun `active palette draws only the colored boxes`() {
+        val red = Color.rgb(250, 10, 20)
+        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        view.setHighlights(mapOf(0 to red), paletteActive = true)
+
+        assertColor(red, edgePixel(view, 100))
+        assertEquals("an unstyled neutral box draws nothing", 0, edgeAlpha(view, 400))
+    }
+
+    @Test fun `fallback palette keeps the spotlight and glow working on a box`() {
+        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        view.setHighlights(emptyMap(), paletteActive = false)
+        view.setOutlined(setOf(1))
+        view.setHighlight(1)
+
+        val scrim = WordBoxesView.SPOTLIGHT_SCRIM_ALPHA
+        assertEquals("the hidden fallback marker is only dimmed", scrim, edgeAlpha(view, 100))
+        assertTrue("the lit fallback marker draws over the scrim", edgeAlpha(view, 400) > scrim)
     }
 
     // ── underline ────────────────────────────────────────────────────────

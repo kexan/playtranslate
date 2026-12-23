@@ -206,6 +206,16 @@ class DragLookupController(
             jiten.onJitenStateChanged = value
         }
 
+    /** Fired with the full Jiten identity after a review or add refreshes a
+     *  word's status, so a listener can update only the exact entry it
+     *  belongs to (a same-surface alternative must not recolor another). */
+    var onJitenIdentityStateChanged:
+        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
+        get() = jiten.onJitenIdentityStateChanged
+        set(value) {
+            jiten.onJitenIdentityStateChanged = value
+        }
+
     /** Where this lens's alerts show (a row's Speak with no engine, its
      *  explain button with no AI model): the host's own surface when it
      *  gave one (an activity's), else an overlay over the game. */
@@ -1899,9 +1909,8 @@ class DragLookupController(
      *  [publishCurrent] (the release, a finished load), so neither can drop
      *  what the other added; the dwell preview binds here directly, with the default
      *  [scroll], its row untappable until the release makes the lens
-     *  interactive. [scroll] places the split body's viewport
-     *  ([LensScroll]); the single-unit body takes no policy and binds at
-     *  its top. */
+     *  interactive. [scroll] places the body's viewport ([LensScroll]), in
+     *  either the split body or the single-unit body. */
     private fun publishLensDefinitions(
         res: LookupResolution,
         loadMoreLoading: Boolean = false,
@@ -1940,7 +1949,7 @@ class DragLookupController(
                 scroll = scroll,
             )
         } else {
-            magnifier.setDefinitions(section(res.word, primaryJiten))
+            magnifier.setDefinitions(section(res.word, primaryJiten), scroll)
         }
     }
 
