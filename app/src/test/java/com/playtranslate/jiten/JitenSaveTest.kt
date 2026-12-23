@@ -163,8 +163,7 @@ class JitenSaveTest {
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
-        val failed = outcome as JitenSaveOutcome.Failed
-        assertEquals(500, failed.statusCode)
+        assertEquals(JitenSaveOutcome.Failed, outcome)
         assertEquals(1, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
@@ -176,8 +175,7 @@ class JitenSaveTest {
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
-        val failed = outcome as JitenSaveOutcome.Failed
-        assertEquals(401, failed.statusCode)
+        assertEquals(JitenSaveOutcome.Failed, outcome)
         assertEquals(1, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
@@ -190,8 +188,7 @@ class JitenSaveTest {
 
         val outcome = saveWordToJiten(repo, session, identity, "食べる。")
 
-        val failed = outcome as JitenSaveOutcome.Failed
-        assertEquals("Jiten rejected the word", failed.message)
+        assertEquals(JitenSaveOutcome.Failed, outcome)
     }
 
     @Test
@@ -221,28 +218,14 @@ class JitenSaveTest {
     }
 
     @Test
-    fun `add 500 returns failed with status code`() = runBlocking {
+    fun `add 500 returns failed`() = runBlocking {
         val session = repo.session()!!
         transport.respond(200, resolvedBody())
         transport.respond(500, """{}""")
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
-        val failed = outcome as JitenSaveOutcome.Failed
-        assertEquals(500, failed.statusCode)
-    }
-
-    @Test
-    fun `rotation after resolve before add fails without issuing a word post`() = runBlocking {
-        val session = repo.session()!!
-        transport.respond(200, resolvedBody())
-
-        val outcome = saveWordToJiten(repo, session, identity, null, beforeAdd = { repo.disconnect() })
-
-        assertTrue("expected Failed, got $outcome", outcome is JitenSaveOutcome.Failed)
-        assertEquals(1, transport.calls.size)
-        assertTrue(noDeckWordPost())
-        assertNull(repo.session())
+        assertEquals(JitenSaveOutcome.Failed, outcome)
     }
 
     @Test

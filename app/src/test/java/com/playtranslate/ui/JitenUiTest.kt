@@ -145,7 +145,7 @@ class JitenUiTest {
         )
         assertEquals(
             R.string.jiten_save_failed,
-            jitenSaveOutcomeRes(JitenSaveOutcome.Failed()),
+            jitenSaveOutcomeRes(JitenSaveOutcome.Failed),
         )
     }
 }
