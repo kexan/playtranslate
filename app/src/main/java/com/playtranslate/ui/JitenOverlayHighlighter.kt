@@ -8,8 +8,8 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenDisplayedWordIdentity
 import com.playtranslate.jiten.jitenStatusKinds
-import com.playtranslate.jiten.jitenWordIdentity
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngines
 import com.playtranslate.language.TokenSpan
@@ -270,7 +270,7 @@ internal class JitenOverlayHighlighter(
                             e.selectHeadword(token.surface, token.lookupForm, reading),
                             token.surface,
                         )
-                        jitenWordIdentity(e, display, token.lookupForm, reading, token.surface)
+                        jitenDisplayedWordIdentity(e, display, token.lookupForm, reading, token.surface)
                     }
                     identityCache[identityKey] = computed
                     computed
@@ -403,7 +403,7 @@ internal class JitenOverlayHighlighter(
                         e.selectHeadword(lookupForm, lookupForm, reading),
                         lookupForm,
                     )
-                    jitenWordIdentity(e, display, lookupForm, reading, surface)
+                    jitenDisplayedWordIdentity(e, display, lookupForm, reading, surface)
                 }
                 identityCache[identityKey] = computed
                 computed

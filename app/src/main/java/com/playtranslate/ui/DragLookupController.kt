@@ -27,7 +27,7 @@ import com.playtranslate.jiten.JitenResolvedStatus
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
-import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.jiten.jitenDisplayedWordIdentity
 import com.playtranslate.translation.ChineseScriptConverter
 import com.playtranslate.translation.SentenceScreenText
 import com.playtranslate.language.DefinitionResolver
@@ -2028,7 +2028,7 @@ class DragLookupController(
 
     private fun PopupData.jitenIdentity(): JitenWordIdentity? {
         val e = entry ?: return null
-        return jitenWordIdentity(
+        return jitenDisplayedWordIdentity(
             e,
             HeadwordDisplay(word, reading),
             lookupForm,

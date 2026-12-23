@@ -3,6 +3,8 @@ package com.playtranslate.jiten
 import com.playtranslate.model.DictionaryEntry
 import com.playtranslate.model.Headword
 import com.playtranslate.model.HeadwordDisplay
+import com.playtranslate.model.headwordDisplay
+import com.playtranslate.model.selectHeadword
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -52,6 +54,21 @@ class JitenMappingTest {
             jitenWordIdentity(
                 e, HeadwordDisplay(written = "明日", reading = "あした"),
                 lookupForm = "明日", readingHint = "あす", surface = "明日",
+            ),
+        )
+    }
+
+    @Test fun `displayed row identity follows the displayed reading over a missing hint`() {
+        val e = entry(
+            3L,
+            Headword(written = "明日", reading = "あした"),
+            Headword(written = "明日", reading = "あす"),
+        )
+        val display = e.headwordDisplay(e.selectHeadword("あす", "明日", null), "あす")
+        assertEquals(
+            JitenWordIdentity(3, "明日", "あす", "あす"),
+            jitenDisplayedWordIdentity(
+                e, display, lookupForm = "明日", readingHint = null, surface = "あす",
             ),
         )
     }

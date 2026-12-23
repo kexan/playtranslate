@@ -12,6 +12,7 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
+import com.playtranslate.jiten.jitenDisplayedWordIdentity
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngine
@@ -21,6 +22,8 @@ import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.DictionaryEntry
 import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.Headword
+import com.playtranslate.model.headwordDisplay
+import com.playtranslate.model.selectHeadword
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -325,6 +328,50 @@ class JitenOverlayHighlighterTest {
             mapOf((0 to 0) to JitenWordIdentity(3, "食べる", "たべる", "食べる")),
             result.identitiesBySlot,
         )
+    }
+
+    @Test fun `multi-reading box slot identity matches the visible lens row`() = runBlocking {
+        configureKey()
+        val multi = DictionaryEntry(
+            slug = "明日",
+            packId = 3,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(
+                Headword("明日", "あした"),
+                Headword("明日", "あす"),
+            ),
+            senses = emptyList(),
+        )
+        val highlighter = highlighter { word, _ ->
+            if (word == "明日") DictionaryResponse(listOf(multi)) else null
+        }
+        // The tokenizer gave no reading hint for the kana surface: the box
+        // must still select the reading the lens row displays (あす), not
+        // the entry's first reading.
+        val token = TokenSpan(surface = "あす", lookupForm = "明日", reading = null)
+        transport.respond(200, resolvedBody(resolvedRow(3, "明日", "あす", 1)))
+        transport.respond(200, lookupBatchBody(listOf(0)))
+
+        val result = highlighter.highlights(
+            SourceLangId.JA,
+            listOf(line()),
+            listOf(listOf(token)),
+        )
+
+        val boxIdentity = result.identitiesBySlot[0 to 0]
+        val readingHint = token.reading?.ifBlank { null }
+        val display = multi.headwordDisplay(
+            multi.selectHeadword(token.surface, token.lookupForm, readingHint),
+            token.surface,
+        )
+        val lensRowIdentity = jitenDisplayedWordIdentity(
+            multi, display, token.lookupForm, display.reading, token.surface,
+        )
+        assertEquals("box identity equals the visible lens row's identity", lensRowIdentity, boxIdentity)
+        assertEquals(JitenWordIdentity(3, "明日", "あす", "あす"), boxIdentity)
+        assertEquals(mapOf((0 to 0) to JITEN_COLOR_NEW), result.colors)
     }
 
     @Test fun `shared resolver pair surfaces reuse one echo and one state row`() = runBlocking {

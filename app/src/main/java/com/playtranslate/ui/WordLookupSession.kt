@@ -138,6 +138,12 @@ internal class WordLookupSession(
     /** Identifies the latest [load]; a highlight result from an older load
      *  is ignored even if its loader did not stop on cancellation. */
     private var loadId = 0L
+
+    /** Identifies the latest highlight request/clear; an older batch may
+     *  never change the palette or colors after a newer one was requested,
+     *  published or cleared (including after its [JitenHighlightResult.isCurrent]
+     *  suspension returns false). */
+    private var highlightBatch = 0L
     private var closed = false
 
     /** An action of the card is closing it to put a page or an Activity up
@@ -216,6 +222,7 @@ internal class WordLookupSession(
         highlightsJob = null
         loadId++
         highlightEpoch++
+        highlightBatch++
         tokenHighlights = emptyMap()
         tokenHighlightSurfaces.clear()
         tokenHighlightVersions.clear()
@@ -271,6 +278,12 @@ internal class WordLookupSession(
         }
     }
 
+    private fun isCurrentBatch(thisLoad: Long, batchEpoch: Long, batchToken: Long): Boolean =
+        !closed &&
+            thisLoad == loadId &&
+            batchEpoch == highlightEpoch &&
+            batchToken == highlightBatch
+
     /** Load a fresh Jiten batch for the current lines/tokens/boxes, guarded
      *  by [thisLoad], [batchEpoch] and [batchVersion]. Cancels the prior
      *  highlight job; the latest request's result is the only one that may
@@ -284,6 +297,7 @@ internal class WordLookupSession(
     ) {
         highlightsJob?.cancel()
         highlightsJob = null
+        val batchToken = ++highlightBatch
         val loader = jitenHighlights ?: return
         if (closed || pending || thisLoad != loadId || boxes.isEmpty()) return
         val linesAtRequest = lines
@@ -296,18 +310,16 @@ internal class WordLookupSession(
             } catch (_: Throwable) {
                 JitenHighlightResult.EMPTY
             }
-            if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
-            if (!batch.paletteActive) {
+            if (!isCurrentBatch(thisLoad, batchEpoch, batchToken)) return@launch
+            val paletteCurrent = if (batch.paletteActive) batch.isCurrent() else false
+            // isCurrent suspends: an older batch returning false (or true)
+            // after a newer request/paint/clear must not touch the palette.
+            if (!isCurrentBatch(thisLoad, batchEpoch, batchToken)) return@launch
+            if (!batch.paletteActive || !paletteCurrent) {
                 jitenPaletteActive = false
                 applyHighlights()
                 return@launch
             }
-            if (!batch.isCurrent()) {
-                jitenPaletteActive = false
-                applyHighlights()
-                return@launch
-            }
-            if (closed || thisLoad != loadId || batchEpoch != highlightEpoch) return@launch
             val merged = tokenHighlights.toMutableMap()
             val mergedSurfaces = tokenHighlightSurfaces.toMutableMap()
             for ((key, color) in batch.colors) {
@@ -502,11 +514,13 @@ internal class WordLookupSession(
     private fun clearJitenHighlights() {
         if (closed) return
         highlightEpoch++
+        highlightBatch++
         highlightsJob?.cancel()
         highlightsJob = null
         tokenHighlights = emptyMap()
         tokenHighlightSurfaces.clear()
         tokenHighlightVersions.clear()
+        tokenIdentities.clear()
         pendingIdentityUpdates.clear()
         jitenPaletteActive = false
         applyHighlights()
@@ -708,6 +722,7 @@ internal class WordLookupSession(
         closed = true
         loadId++
         highlightEpoch++
+        highlightBatch++
         job?.cancel()
         highlightsJob?.cancel()
         highlightsJob = null

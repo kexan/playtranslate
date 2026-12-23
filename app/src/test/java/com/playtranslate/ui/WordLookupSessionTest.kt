@@ -27,6 +27,11 @@ import com.playtranslate.displaySizePx
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.jitenDisplayedWordIdentity
+import com.playtranslate.model.DictionaryEntry
+import com.playtranslate.model.Headword
+import com.playtranslate.model.headwordDisplay
+import com.playtranslate.model.selectHeadword
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.overlay.OverlayHost
@@ -1481,9 +1486,15 @@ class WordLookupSessionTest {
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
 
             allowed = true
+            changes.tryEmit(Unit)
+            awaitHighlight("toggle on reloads the active palette") {
+                v.field<Boolean>("paletteActive") &&
+                    v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
             s.updateJitenHighlight(helloId, listOf(JitenStatusKind.LEARNING), testSession)
             awaitHighlight("an eligible update paints") {
-                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_LEARNING, 1 to Color.BLUE)
             }
             allowed = false
             val epochBeforeClear = s.field<Long>("highlightEpoch")
@@ -1503,7 +1514,9 @@ class WordLookupSessionTest {
         val sessionA = JitenSession(1L, "ak_A", "owner_a", 9, 0L)
         val sessionB = JitenSession(2L, "ak_B", "owner_b", 9, 0L)
         var allowedSession = sessionA
-        var reloadResult: JitenHighlightResult = colors((0 to 0) to JITEN_COLOR_NEW)
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Unit>()
+        var call = 0
         val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
         val (s, v) = highlightSession(
             jitenChanges = changes,
@@ -1511,7 +1524,12 @@ class WordLookupSessionTest {
                 if (session == allowedSession) JitenUpdateCheck.ALLOWED else JitenUpdateCheck.STALE_SESSION
             },
         ) { _, _ ->
-            reloadResult
+            if (++call == 1) colors((0 to 0) to JITEN_COLOR_NEW)
+            else {
+                reloadStarted.complete(Unit)
+                withContext(NonCancellable) { reloadGate.await() }
+                colors((0 to 0) to JITEN_COLOR_NEW)
+            }
         }
         try {
             s.load(listOf(helloWorld), null, 0L)
@@ -1520,13 +1538,13 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
 
-            // Rotate A -> B: invalidation reloads; this fake has no active
-            // palette for B yet, so it falls back to accent markers.
+            // Rotate A -> B: invalidation clears old identities/colors and
+            // reloads; until the fresh batch lands the palette falls back.
             allowedSession = sessionB
-            reloadResult = JitenHighlightResult.EMPTY
             changes.tryEmit(Unit)
             awaitHighlight("rotation clears A's colors and falls back") {
-                v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                reloadStarted.isCompleted &&
+                    v.field<Map<Int, Int>>("highlights").isEmpty() &&
                     !v.field<Boolean>("paletteActive")
             }
 
@@ -1536,9 +1554,11 @@ class WordLookupSessionTest {
             assertTrue("stale A update stays rejected", v.field<Map<Int, Int>>("highlights").isEmpty())
             assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
 
-            // B's update paints the existing boxes with no reload.
+            // B's update is accepted while the fresh batch runs and applies
+            // once that batch classifies the slot's identity, no new capture.
             s.updateJitenHighlight(helloId, listOf(JitenStatusKind.LEARNING), sessionB)
-            awaitHighlight("B's color paints without a new capture") {
+            reloadGate.complete(Unit)
+            awaitHighlight("B's color paints with the fresh batch") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
             }
 
@@ -1549,6 +1569,126 @@ class WordLookupSessionTest {
                 mapOf(0 to JITEN_COLOR_LEARNING),
                 v.field<Map<Int, Int>>("highlights"),
             )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `an obsolete batch whose current check finishes late cannot overwrite the newer palette`() {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val oldEntered = CompletableDeferred<Unit>()
+        val oldGate = CompletableDeferred<Unit>()
+        var call = 0
+        val (s, v) = highlightSession(jitenChanges = changes) { _, _ ->
+            if (++call == 1) {
+                JitenHighlightResult(
+                    colors = mapOf(
+                        (0 to 0) to JITEN_COLOR_NEW,
+                        (0 to 1) to JITEN_COLOR_NEW,
+                    ),
+                    paletteActive = true,
+                    identitiesBySlot = helloWorldIdentities,
+                    current = {
+                        oldEntered.complete(Unit)
+                        withContext(NonCancellable) { oldGate.await() }
+                        false
+                    },
+                )
+            } else {
+                colors((0 to 0) to JITEN_COLOR_DUE, (0 to 1) to JITEN_COLOR_LEARNING)
+            }
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("old batch reached its current check") { oldEntered.isCompleted }
+
+            changes.tryEmit(Unit)
+            awaitHighlight("fresh batch painted its palette") {
+                v.field<Boolean>("paletteActive") &&
+                    v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_DUE, 1 to JITEN_COLOR_LEARNING)
+            }
+
+            oldGate.complete(Unit)
+            repeat(20) { idle(); Thread.sleep(5) }
+            assertTrue(
+                "the old batch's late false check must not clear the newer palette",
+                v.field<Boolean>("paletteActive"),
+            )
+            assertEquals(
+                mapOf(0 to JITEN_COLOR_DUE, 1 to JITEN_COLOR_LEARNING),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `invalidation drops old identities and merges deferred updates only against new batch identities`() {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+        val reloadStarted = CompletableDeferred<Unit>()
+        val reloadGate = CompletableDeferred<Unit>()
+        val newHelloId = JitenWordIdentity(9, "hello", null, "hello")
+        var call = 0
+        val (s, v) = highlightSession(jitenChanges = changes) { _, _ ->
+            if (++call == 1) {
+                colors((0 to 0) to JITEN_COLOR_NEW, (0 to 1) to JITEN_COLOR_LEARNING)
+            } else {
+                reloadStarted.complete(Unit)
+                withContext(NonCancellable) { reloadGate.await() }
+                JitenHighlightResult(
+                    colors = mapOf((0 to 0) to JITEN_COLOR_DUE),
+                    paletteActive = true,
+                    identitiesBySlot = mapOf((0 to 0) to newHelloId, (0 to 1) to worldId),
+                    current = { true },
+                )
+            }
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("initial identities and colors applied") {
+                v.field<Map<Int, Int>>("highlights") ==
+                    mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_LEARNING)
+            }
+
+            changes.tryEmit(Unit)
+            awaitHighlight("invalidation clears old identities and falls back") {
+                reloadStarted.isCompleted &&
+                    !v.field<Boolean>("paletteActive") &&
+                    v.field<Map<Int, Int>>("highlights").isEmpty() &&
+                    s.field<Map<Pair<Int, Int>, JitenWordIdentity>>("tokenIdentities").isEmpty()
+            }
+
+            // The old slot identity's review and the new identity's review
+            // both arrive before the new batch classifies the slots.
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE))
+            s.updateJitenHighlight(newHelloId, listOf(JitenStatusKind.LEARNING))
+            repeat(5) { idle(); Thread.sleep(5) }
+            assertTrue("updates wait for the new identity map", v.field<Map<Int, Int>>("highlights").isEmpty())
+
+            reloadGate.complete(Unit)
+            awaitHighlight("new batch ignores old identity and applies the new pending update") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_LEARNING)
+            }
+            assertEquals(
+                mapOf((0 to 0) to newHelloId, (0 to 1) to worldId),
+                s.field<Map<Pair<Int, Int>, JitenWordIdentity>>("tokenIdentities"),
+            )
+
+            s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE))
+            repeat(10) { idle(); Thread.sleep(5) }
+            assertEquals(
+                "the old slot identity cannot repaint the new slot owner",
+                mapOf(0 to JITEN_COLOR_LEARNING),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+
+            s.updateJitenHighlight(newHelloId, listOf(JitenStatusKind.DUE))
+            awaitHighlight("the new slot identity recolors its box") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_DUE)
+            }
         } finally {
             s.release()
         }
@@ -1929,6 +2069,52 @@ class WordLookupSessionTest {
                 mapOf((0 to 1) to JITEN_COLOR_DUE),
                 s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
             )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `a multi-reading box's displayed identity matches its lens row and review recolors that box`() {
+        val entry = DictionaryEntry(
+            slug = "明日",
+            packId = 3L,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(
+                Headword("明日", "あした"),
+                Headword("明日", "あす"),
+            ),
+            senses = emptyList(),
+        )
+        val display = entry.headwordDisplay(entry.selectHeadword("あす", "明日", null), "あす")
+        val lensRowIdentity = requireNotNull(
+            jitenDisplayedWordIdentity(entry, display, "明日", display.reading, "あす"),
+        )
+        assertEquals(
+            JitenWordIdentity(3, "明日", "あす", "あす"),
+            lensRowIdentity,
+        )
+        val (s, v) = highlightSession { _, _ ->
+            JitenHighlightResult(
+                colors = mapOf((0 to 0) to JITEN_COLOR_NEW),
+                paletteActive = true,
+                identitiesBySlot = mapOf((0 to 0) to lensRowIdentity),
+                current = { true },
+            )
+        }
+        try {
+            s.load(listOf(line("あす", 300, listOf(100, 120))), null, 0L)
+            settleSession(s)
+            awaitHighlight("multi-reading box initial color applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
+            }
+            val lookup = s.field<DragLookupController>("lookup")
+            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            callback(lensRowIdentity, listOf(JitenStatusKind.DUE), JitenSession(1L, "ak_test", "owner", 9, 0L))
+            awaitHighlight("the lens row's identity recolors that box") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_DUE)
+            }
         } finally {
             s.release()
         }

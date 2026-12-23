@@ -35,6 +35,28 @@ fun jitenWordIdentity(
     return JitenWordIdentity(packId, word, reading, resolvedSurface)
 }
 
+/**
+ * The Jiten identity of the dictionary row displayed as [display] for
+ * [entry] (the box highlighter and the visible lens row use this one
+ * construction): the displayed row's own reading selects the headword, so a
+ * multi-reading entry's box and lens row agree even when the raw token lookup
+ * hint was absent or different. [readingHint] only stands in when the
+ * display carries no reading (kana-only/equal-to-writing rows).
+ */
+fun jitenDisplayedWordIdentity(
+    entry: DictionaryEntry,
+    display: HeadwordDisplay,
+    lookupForm: String,
+    readingHint: String?,
+    surface: String?,
+): JitenWordIdentity? = jitenWordIdentity(
+    entry = entry,
+    display = display,
+    lookupForm = lookupForm,
+    readingHint = display.reading ?: readingHint,
+    surface = surface,
+)
+
 fun jitenStatusKinds(states: List<Int>?, tracked: Boolean): List<JitenStatusKind> {
     if (states == null) return if (tracked) listOf(JitenStatusKind.TRACKED) else emptyList()
     val set = states.toSet()

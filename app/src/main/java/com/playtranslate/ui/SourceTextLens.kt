@@ -10,7 +10,7 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
-import com.playtranslate.jiten.jitenWordIdentity
+import com.playtranslate.jiten.jitenDisplayedWordIdentity
 import com.playtranslate.model.HeadwordDisplay
 import com.playtranslate.overlay.OverlayHost
 import kotlinx.coroutines.CancellationException
@@ -287,7 +287,7 @@ class SourceTextLens(
 
     private fun SourceWordLookup.Resolved.jitenIdentity(): JitenWordIdentity? {
         val e = entry ?: return null
-        return jitenWordIdentity(
+        return jitenDisplayedWordIdentity(
             e,
             HeadwordDisplay(written = word, reading = reading),
             lookupForm = lookupForm,

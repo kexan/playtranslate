@@ -229,6 +229,31 @@ class MagnifierLensJitenControllerTest {
     }
 
     @Test
+    fun `a delayed status republish keeps a scrolled single-section lens at its offset`() {
+        val entered = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        transport.respond(200, resolvedBody())
+        transport.respondDelayed(200, lookupBody(0), gate) { entered.complete(Unit) }
+        startWordLookup()
+        awaitUntil("delayed status load in flight") { entered.isCompleted }
+        awaitUntil("bottom controls rendered while status loads") { jitenRow().jiten?.reviewable == true }
+        lens.layoutRowsForTest(3000)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+        lens.scrollToForTest(320)
+        assertEquals("precondition: the single section is scrolled", 320, lens.scrollYForTest())
+
+        gate.complete(Unit)
+        awaitControls(addable = true)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(1))
+
+        assertEquals(
+            "a Jiten controls republish must not jump a scrolled single-section lens to the top",
+            320,
+            lens.scrollYForTest(),
+        )
+    }
+
+    @Test
     fun `hard and easy review buttons send grades 2 and 4 with their toasts`() {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
