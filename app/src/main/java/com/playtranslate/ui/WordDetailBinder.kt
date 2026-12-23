@@ -472,6 +472,11 @@ class WordDetailBinder(
      *  JMdict pack id. */
     private var pageJitenIdentity: JitenWordIdentity? = null
 
+    /** Whether the current page's word is already in Jiten, per the header
+     *  status chips. Reset for every [bind] and on [release]; the save pill
+     *  stays hidden while true. */
+    private var jitenInJiten: Boolean = false
+
     /** The reading the opener showed ([Args.reading], e.g. 明日 → あす):
      *  bolds the matching reading row and picks the Anki and one-tap
      *  headwords inside the entry the key resolved. Never the key's reading
@@ -521,16 +526,18 @@ class WordDetailBinder(
         moreExamplesBody = null
         bigHeadwordView = null
         headerBadgeFlow = null
+        jitenInJiten = false
         releaseDefinitions()
         releaseSectionLists()
         explain?.release()
         explain = null
     }
 
-    /** Whether the page should offer the Jiten save pill right now. Gates by
-     *  language and identity before touching Jiten preferences, and keeps a
-     *  malformed preference from taking the rest of the word page down. */
-    private fun jitenSaveEligible(
+    /** Whether the page is configured to offer the Jiten save pill right now,
+     *  ignoring whether the word is already in Jiten. Gates by language and
+     *  identity before touching Jiten preferences, and keeps a malformed
+     *  preference from taking the rest of the word page down. */
+    private fun jitenSaveConfigured(
         prefs: Prefs,
         sourceLangId: SourceLangId,
         identity: JitenWordIdentity?,
@@ -548,6 +555,14 @@ class WordDetailBinder(
             false
         }
     }
+
+    /** Whether the page should offer the Jiten save pill right now: configured
+     *  and the word is not already known to be in Jiten. */
+    private fun jitenSaveEligible(
+        prefs: Prefs,
+        sourceLangId: SourceLangId,
+        identity: JitenWordIdentity?,
+    ): Boolean = !jitenInJiten && jitenSaveConfigured(prefs, sourceLangId, identity)
 
     /** The lens for a word tapped in the Definitions card's text; null
      *  before the card is built and where the host gives it no window. */
@@ -596,6 +611,7 @@ class WordDetailBinder(
         this.args = args
         val pageArgs = args
         pageJitenIdentity = null
+        jitenInJiten = false
         // [word] is what the page shows and saves (the header seed, the Anki
         // card's word); [lookupForm] is what it resolves and selects with.
         val word = args.word
@@ -630,6 +646,43 @@ class WordDetailBinder(
         val prefs = prefsOverride ?: Prefs(ctx.applicationContext)
         val sourceLangId = prefs.sourceLangId
         val targetLangCode = prefs.targetLang
+
+        // Jiten save-pill state for this bind. The header status chips report
+        // whether the word is already in Jiten asynchronously; the pill starts
+        // as the existing configured page did and follows that report.
+        var jitenPill: JitenSavePill? = null
+        var jitenSaving = false
+        var jitenBaseBottomPadding = 0
+        var jitenTwoPillsBottomPadding = 0
+        var jitenPillIdentity: JitenWordIdentity? = null
+
+        fun renderJitenSavePill() {
+            val pill = jitenPill ?: return
+            if (jitenSaveEligible(prefs, sourceLangId, jitenPillIdentity)) {
+                btnAddJiten.isVisible = true
+                content.setPadding(
+                    content.paddingLeft,
+                    content.paddingTop,
+                    content.paddingRight,
+                    jitenTwoPillsBottomPadding,
+                )
+                if (jitenSaving) {
+                    pill.setLoading(true)
+                } else {
+                    pill.setLoading(false)
+                }
+            } else {
+                btnAddJiten.isVisible = false
+                pill.setLoading(false)
+                btnAddJiten.isEnabled = false
+                content.setPadding(
+                    content.paddingLeft,
+                    content.paddingTop,
+                    content.paddingRight,
+                    jitenBaseBottomPadding,
+                )
+            }
+        }
 
         // Configure the overlay headword up front so the typeface and
         // pivot are right before the first measure. The text starts as
@@ -809,6 +862,10 @@ class WordDetailBinder(
                 content, entries, engine, sourceLangId, defResult, initialTranslations,
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
                 pageArgs, pageJitenIdentity,
+                onInJitenChanged = { inJiten ->
+                    jitenInJiten = inJiten
+                    renderJitenSavePill()
+                },
             )
             scrollView?.scrollTo(0, 0)
 
@@ -830,24 +887,21 @@ class WordDetailBinder(
             val identity = pageJitenIdentity
             if (sourceLangId == SourceLangId.JA && identity != null) {
                 val jitenIdentity = identity
-                if (jitenSaveEligible(prefs, sourceLangId, jitenIdentity)) {
-                    val baseBottomPadding = content.paddingBottom
-                    val twoPillsBottomPadding =
+                if (jitenSaveConfigured(prefs, sourceLangId, jitenIdentity)) {
+                    jitenPillIdentity = jitenIdentity
+                    jitenBaseBottomPadding = content.paddingBottom
+                    jitenTwoPillsBottomPadding =
                         ctx.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance)
-                    btnAddJiten.isVisible = true
-                    content.setPadding(
-                        content.paddingLeft,
-                        content.paddingTop,
-                        content.paddingRight,
-                        twoPillsBottomPadding,
-                    )
-                    val jitenPill = JitenSavePill(btnAddJiten)
+                    val pill = JitenSavePill(btnAddJiten)
+                    jitenPill = pill
+                    renderJitenSavePill()
                     val repo = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext)
-                    var saving = false
                     btnAddJiten.setOnClickListener {
-                        if (!btnAddJiten.isEnabled || saving) return@setOnClickListener
-                        saving = true
-                        jitenPill.setLoading(true)
+                        if (jitenInJiten || !btnAddJiten.isEnabled || jitenSaving) {
+                            return@setOnClickListener
+                        }
+                        jitenSaving = true
+                        pill.setLoading(true)
                         scope.launch {
                             try {
                                 val session = repo.session() ?: return@launch
@@ -870,29 +924,8 @@ class WordDetailBinder(
                                 // error must not take the word page down.
                             } finally {
                                 withContext(NonCancellable + Dispatchers.Main) {
-                                    saving = false
-                                    if (ui.isAlive &&
-                                        jitenSaveEligible(prefs, sourceLangId, jitenIdentity)
-                                    ) {
-                                        btnAddJiten.isVisible = true
-                                        jitenPill.setLoading(false)
-                                        content.setPadding(
-                                            content.paddingLeft,
-                                            content.paddingTop,
-                                            content.paddingRight,
-                                            twoPillsBottomPadding,
-                                        )
-                                    } else {
-                                        btnAddJiten.isVisible = false
-                                        jitenPill.setLoading(false)
-                                        btnAddJiten.isEnabled = false
-                                        content.setPadding(
-                                            content.paddingLeft,
-                                            content.paddingTop,
-                                            content.paddingRight,
-                                            baseBottomPadding,
-                                        )
-                                    }
+                                    jitenSaving = false
+                                    renderJitenSavePill()
                                 }
                             }
                         }
@@ -905,30 +938,7 @@ class WordDetailBinder(
                             merge(repo.accountChanges, repo.deckChanges).collect {
                                 withContext(Dispatchers.Main) {
                                     if (!ui.isAlive) return@withContext
-                                    if (jitenSaveEligible(prefs, sourceLangId, jitenIdentity)) {
-                                        btnAddJiten.isVisible = true
-                                        content.setPadding(
-                                            content.paddingLeft,
-                                            content.paddingTop,
-                                            content.paddingRight,
-                                            twoPillsBottomPadding,
-                                        )
-                                        if (saving) {
-                                            jitenPill.setLoading(true)
-                                        } else {
-                                            jitenPill.setLoading(false)
-                                        }
-                                    } else {
-                                        btnAddJiten.isVisible = false
-                                        jitenPill.setLoading(false)
-                                        btnAddJiten.isEnabled = false
-                                        content.setPadding(
-                                            content.paddingLeft,
-                                            content.paddingTop,
-                                            content.paddingRight,
-                                            baseBottomPadding,
-                                        )
-                                    }
+                                    renderJitenSavePill()
                                 }
                             }
                         } catch (e: CancellationException) {
@@ -1369,6 +1379,7 @@ class WordDetailBinder(
         lookupForm: String,
         pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
+        onInJitenChanged: (Boolean) -> Unit,
     ): LinearLayout {
         // [primary] is the first entry. Header / Anki / character-breakdown
         // sections are word-level, so they pull from primary even when the
@@ -1376,7 +1387,10 @@ class WordDetailBinder(
         // Wiktionary-derived packs that POS-split into separate entries).
         val primary = entries.first()
         // ── Header block: headword + reading + badges ─────────────────────
-        addHeaderBlock(content, primary, sourceLangId, display, inflectedForms, pageArgs, jitenIdentity)
+        addHeaderBlock(
+            content, primary, sourceLangId, display, inflectedForms, pageArgs, jitenIdentity,
+            onInJitenChanged,
+        )
 
         // ── Definitions group ─────────────────────────────────────────────
         // Target-driven render path: for non-English targets with a Native
@@ -1908,6 +1922,7 @@ class WordDetailBinder(
         inflectedForms: List<InflectedForm>,
         pageArgs: Args,
         jitenIdentity: JitenWordIdentity?,
+        onInJitenChanged: (Boolean) -> Unit,
     ) {
         val written = display.written
         val readingRows = entry.orderedReadingRows(pageArgs.reading)
@@ -2052,6 +2067,7 @@ class WordDetailBinder(
                 sourceLangId = sourceLangId,
                 identity = jitenIdentity,
                 repository = jitenRepositoryOverride ?: JitenRepository.get(ctx.applicationContext),
+                onInJitenChanged = onInJitenChanged,
             )
         }
 

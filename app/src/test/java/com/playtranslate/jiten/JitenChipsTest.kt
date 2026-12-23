@@ -118,6 +118,7 @@ class JitenChipsTest {
         assertEquals(listOf(JitenStatusKind.MASTERED, JitenStatusKind.SUSPENDED), chips.status)
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(42, chips.frequencyRank)
+        assertTrue(chips.inJiten)
     }
 
     @Test
@@ -132,6 +133,7 @@ class JitenChipsTest {
 
         assertEquals(listOf(JitenStatusKind.NEW), chips.status)
         assertEquals(JitenStatusAction.MASTER, chips.action)
+        assertFalse(chips.inJiten)
     }
 
     @Test
@@ -148,6 +150,7 @@ class JitenChipsTest {
         assertEquals(emptyList<JitenStatusKind>(), chips.status)
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(42, chips.frequencyRank)
+        assertFalse(chips.inJiten)
         assertTrue(transport.calls.none { it.url.endsWith("/reader/lookup-vocabulary") })
     }
 
@@ -232,6 +235,7 @@ class JitenChipsTest {
         assertEquals(listOf(JitenStatusKind.TRACKED), tracked.status)
         assertEquals(JitenStatusAction.NONE, tracked.action)
         assertNull(tracked.frequencyRank)
+        assertTrue(tracked.inJiten)
 
         cache.replaceTracked(session.owner, emptyList(), now)
         transport.respond(503, """{}""")
@@ -240,6 +244,7 @@ class JitenChipsTest {
         assertEquals(key, untracked.key)
         assertEquals(emptyList<JitenStatusKind>(), untracked.status)
         assertEquals(JitenStatusAction.NONE, untracked.action)
+        assertFalse(untracked.inJiten)
     }
 
     @Test
@@ -257,6 +262,7 @@ class JitenChipsTest {
         assertEquals(listOf(JitenStatusKind.LEARNING), chips.status)
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(listOf(1), cache.states(session.owner, key))
+        assertTrue(chips.inJiten)
     }
 
     @Test
@@ -274,6 +280,7 @@ class JitenChipsTest {
         assertEquals(listOf(JitenStatusKind.LEARNING), chips.status)
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(listOf(1), cache.states(session.owner, key))
+        assertTrue(chips.inJiten)
     }
 
     @Test

@@ -42,6 +42,7 @@ data class JitenChips(
     val status: List<JitenStatusKind> = emptyList(),
     val action: JitenStatusAction = JitenStatusAction.NONE,
     val frequencyRank: Int? = null,
+    val inJiten: Boolean = false,
 )
 
 /**
@@ -66,6 +67,7 @@ internal suspend fun loadJitenChips(
 
     var kinds: List<JitenStatusKind> = emptyList()
     var action = JitenStatusAction.NONE
+    var inJiten = false
     if (showStatus) {
         val snapshot = repo.status(session, key)
         if (!repo.isAccountCurrent(session)) return JitenChips()
@@ -75,6 +77,8 @@ internal suspend fun loadJitenChips(
         } else {
             JitenStatusAction.NONE
         }
+        inJiten = snapshot != null &&
+            (snapshot.tracked || snapshot.states?.any { it != 0 } == true)
     }
 
     var rank: Int? = null
@@ -82,7 +86,13 @@ internal suspend fun loadJitenChips(
         rank = repo.frequency(session, key)?.global?.rank?.takeIf { it > 0 }
     }
     if (!repo.isAccountCurrent(session)) return JitenChips()
-    return JitenChips(key = key, status = kinds, action = action, frequencyRank = rank)
+    return JitenChips(
+        key = key,
+        status = kinds,
+        action = action,
+        frequencyRank = rank,
+        inJiten = inJiten,
+    )
 }
 
 object JitenWordDetail {
@@ -100,6 +110,7 @@ object JitenWordDetail {
         sourceLangId: SourceLangId,
         identity: JitenWordIdentity?,
         repository: JitenRepository = JitenRepository.get(ctx.applicationContext),
+        onInJitenChanged: ((Boolean) -> Unit)? = null,
     ) {
         removeJitenChips(badgeRow)
         if (sourceLangId != SourceLangId.JA || identity == null) return
@@ -127,6 +138,7 @@ object JitenWordDetail {
                     var actionAttached = false
                     var statusKinds = chips.status
                     var statusAction = chips.action
+                    var inJiten = chips.inJiten
 
                     fun applyStatus(kinds: List<JitenStatusKind>, action: JitenStatusAction) {
                         statusKinds = kinds
@@ -176,6 +188,9 @@ object JitenWordDetail {
                                                         jitenStatusKinds(update.states, update.tracked),
                                                         jitenStatusAction(update.states),
                                                     )
+                                                    inJiten = update.tracked ||
+                                                        update.states.any { it != 0 }
+                                                    onInJitenChanged?.invoke(inJiten)
                                                 } else {
                                                     applyStatus(statusKinds, JitenStatusAction.NONE)
                                                 }
@@ -219,6 +234,7 @@ object JitenWordDetail {
 
                     applyStatus(statusKinds, statusAction)
                 }
+                onInJitenChanged?.invoke(chips.inJiten)
 
                 val rank = chips.frequencyRank
                 if (rank != null) {

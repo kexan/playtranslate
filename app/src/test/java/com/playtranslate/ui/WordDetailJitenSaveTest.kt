@@ -294,6 +294,83 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `mastered status hides the save pill for a word already in Jiten`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[5]]}""")
+        bindWord("食べる")
+
+        awaitUntil("mastered status renders and hides the save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: Mastered" &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        assertFalse("save pill stays hidden for a Jiten word", jitenPill.isVisible)
+        assertFalse("hidden save pill is disabled", jitenPill.isEnabled)
+        assertEquals(
+            app.resources.getDimensionPixelSize(R.dimen.pt_anki_pill_clearance),
+            content.paddingBottom,
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `new status keeps the save pill visible`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[0]]}""")
+        bindWord("食べる")
+
+        awaitUntil("new status renders and keeps the save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                jitenPill.isVisible && jitenPill.isEnabled &&
+                (0 until content.childCount).none { content.getChildAt(it) is ProgressBar }
+        }
+        assertEquals(
+            app.resources.getDimensionPixelSize(R.dimen.pt_two_pills_clearance),
+            content.paddingBottom,
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `unmastering a word reveals the save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, """{"result":[[5]]}""")
+        bindWord("食べる")
+
+        awaitUntil("mastered status hides the save pill and offers unmaster") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: Mastered" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Unmaster in Jiten" &&
+                !jitenPill.isVisible
+        }
+        val statusPill = root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        transport.respond(200, """{"result":[[5]]}""")
+        transport.respond(200, "{}")
+        transport.respond(200, """{"result":[[0]]}""")
+        actionPill.performClick()
+        awaitUntil("unmaster reveals the save pill") {
+            statusPill.text.toString() == "Jiten: New" &&
+                actionPill.text.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertEquals(
+            app.getString(R.string.jiten_status_unmastered_toast),
+            ShadowToast.getTextOfLatestToast(),
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `corrupted Jiten deck preference leaves Japanese definitions and Anki usable`() {
         sp().edit().putString("jiten_deck_id", "not-an-int").commit()
         bindWord("食べる")
