@@ -197,17 +197,17 @@ private fun scaledRect(r: Rect, s: Float) = Rect(
 )
 
 /**
- * One warpable outline per word of the live preview's Definitions mode:
+ * One warpable underline per word of the live preview's Definitions mode:
  * [words] are the words' boxes in the keyframe's AU pixels
  * ([TapLookupGeometry.wordBoxes]), [trackKeys] the tracked region (its
- * line) each rides. Drawn by the capture's own word-box stroke
- * ([WordBoxesView.strokeBox]) at [renderScale] raster pixels per AU pixel,
- * the stroke and the corners sized in raster pixels, so at the base view
- * scale they are the review's own. The regions parallel [words] one to one
- * (a tap is matched to a word by its region's index), so none is skipped: a
- * degenerate box still gets a one-pixel raster. Main-thread only.
+ * line) each rides. Drawn by the capture's own word underline
+ * ([WordBoxesView.drawWordUnderline]) at [renderScale] raster pixels per AU
+ * pixel, the stroke and its offset sized in raster pixels, so at the base
+ * view scale they are the review's own. The regions parallel [words] one to
+ * one (a tap is matched to a word by its region's index), so none is
+ * skipped: a degenerate box still gets a one-pixel raster. Main-thread only.
  */
-internal fun rasterizeWordOutlines(
+internal fun rasterizeWordUnderlines(
     context: Context,
     words: List<TapLookupGeometry.WordBox>,
     trackKeys: List<Int>,
@@ -218,13 +218,17 @@ internal fun rasterizeWordOutlines(
     val density = context.resources.displayMetrics.density
     // The canvas below is scaled by s, so sizes given in raster pixels are
     // divided by it.
-    val strokeAu = WordBoxesView.BOX_STROKE_DP * density / s
-    val radiusAu = WordBoxesView.BOX_RADIUS_DP * density / s
+    val strokeAu = WordBoxesView.UNDERLINE_STROKE_DP * density / s
+    val offsetAu = WordBoxesView.UNDERLINE_OFFSET_DP * density / s
+    val endInsetAu = WordBoxesView.UNDERLINE_END_INSET_DP * density / s
     val stroke = WordBoxesView.strokePaint(context.themeColor(R.attr.ptAccent), strokeAu)
+    val halfStroke = strokeAu / 2f
     return words.mapIndexed { i, word ->
-        // The stroke straddles the box's edge; a full width past it keeps
-        // the antialiased rim inside the bitmap.
-        val b = word.screenBounds().apply { inset(-strokeAu, -strokeAu) }
+        // The box raster covers the word's box (half a stroke past its edge
+        // keeps the antialiased rim inside); the underline's own bounds are
+        // unioned in so a degenerate or sliver box still holds its stroke.
+        val b = word.screenBounds().apply { inset(-halfStroke, -halfStroke) }
+        b.union(underlineBoundsAu(word, offsetAu, endInsetAu, halfStroke))
         val left = kotlin.math.floor(b.left).toInt()
         val top = kotlin.math.floor(b.top).toInt()
         val auRect = Rect(
@@ -240,15 +244,62 @@ internal fun rasterizeWordOutlines(
         val canvas = Canvas(bmp)
         canvas.scale(s, s)
         canvas.translate(-left.toFloat(), -top.toFloat())
-        WordBoxesView.strokeBox(canvas, word, stroke, radiusAu)
+        WordBoxesView.drawWordUnderline(canvas, word, stroke, offsetAu, endInsetAu)
         RasterRegion(bitmap = bmp, auRect = auRect, trackKey = trackKeys.getOrElse(i) { -1 }, pixelsPerAu = s)
     }
 }
 
+/** The underline's stroke bounds in AU space, [pad] past the line on every
+ *  side, in the word's screen frame. */
+private fun underlineBoundsAu(
+    word: TapLookupGeometry.WordBox,
+    offsetAu: Float,
+    endInsetAu: Float,
+    pad: Float,
+): android.graphics.RectF {
+    val rect = word.rect
+    val out = android.graphics.RectF()
+    if (word.vertical) {
+        val flow = rect.height().coerceAtLeast(0f)
+        val inset = minOf(endInsetAu, flow * 0.25f)
+        val x = rect.right - offsetAu
+        out.set(x - pad, rect.top + inset - pad, x + pad, rect.bottom - inset + pad)
+    } else {
+        val flow = rect.width().coerceAtLeast(0f)
+        val inset = minOf(endInsetAu, flow * 0.25f)
+        val y = rect.bottom - offsetAu
+        out.set(rect.left + inset - pad, y - pad, rect.right - inset + pad, y + pad)
+    }
+    if (word.angleDeg == 0f) return out
+    val rad = Math.toRadians(word.angleDeg.toDouble())
+    val c = kotlin.math.cos(rad).toFloat()
+    val sn = kotlin.math.sin(rad).toFloat()
+    val corners = arrayOf(
+        out.left to out.top, out.right to out.top,
+        out.right to out.bottom, out.left to out.bottom,
+    )
+    var minX = Float.MAX_VALUE
+    var minY = Float.MAX_VALUE
+    var maxX = -Float.MAX_VALUE
+    var maxY = -Float.MAX_VALUE
+    for ((x0, y0) in corners) {
+        val dx = x0 - word.pivotX
+        val dy = y0 - word.pivotY
+        val x = word.pivotX + dx * c - dy * sn
+        val y = word.pivotY + dx * sn + dy * c
+        if (x < minX) minX = x
+        if (y < minY) minY = y
+        if (x > maxX) maxX = x
+        if (y > maxY) maxY = y
+    }
+    out.set(minX, minY, maxX, maxY)
+    return out
+}
+
 /**
  * The index of the word a touch at view ([x], [y]) picks among the live
- * preview's outlines: [words] are the boxes the installed regions were
- * rasterized from ([rasterizeWordOutlines], index for index). The touch is
+ * preview's underlines: [words] are the boxes the installed regions were
+ * rasterized from ([rasterizeWordUnderlines], index for index). The touch is
  * taken back to each word's own AU plane ([WarpOverlayView.viewToAu]) and
  * measured against the word's box there, by the rule the review's boxes
  * are picked by ([TapLookupGeometry.nearest]): a slanted word is met as it

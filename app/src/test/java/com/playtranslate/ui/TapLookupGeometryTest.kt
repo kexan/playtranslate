@@ -194,6 +194,7 @@ class TapLookupGeometryTest {
         assertEquals(RectF(196f, 140f, 224f, 165f), boxes[1].rect)
         assertEquals("the boxes meet at the token boundary", 140f, boxes[0].rect.bottom)
         assertEquals(140f, boxes[1].rect.top)
+        assertTrue("an upright column's boxes are marked vertical", boxes.all { it.vertical })
     }
 
     @Test fun `Definitions boxes on a slanted line keep their flow and cross pads in the deskewed frame`() {
@@ -220,6 +221,7 @@ class TapLookupGeometryTest {
             assertTrue("${box.surface} bottom", box.rect.bottom >= cy + line.orientedHeight / 2f)
         }
         assertEquals(30f, boxes[0].angleDeg)
+        assertTrue("a slanted box is not an upright vertical underline", boxes.none { it.vertical })
         assertEquals(RectF(146f, 85f, 200f, 115f), boxes[0].rect)
         assertEquals(RectF(200f, 85f, 254f, 115f), boxes[1].rect)
         assertEquals("the boxes meet at the token boundary", 200f, boxes[0].rect.right)
@@ -287,6 +289,7 @@ class TapLookupGeometryTest {
 
         assertEquals(RectF(197f, 97f, 223f, 140f), boxes[0].rect)
         assertEquals(RectF(197f, 140f, 223f, 163f), boxes[1].rect)
+        assertTrue("an upright column's boxes are marked vertical", boxes.all { it.vertical })
     }
 
     @Test fun `a slanted line's boxes sit in its deskewed frame, turned by its angle about its centre`() {

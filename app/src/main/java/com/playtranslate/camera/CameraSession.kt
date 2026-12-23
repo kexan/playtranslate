@@ -36,7 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import com.playtranslate.camera.render.OverlayRasterizer
 import com.playtranslate.camera.render.RasterRegion
-import com.playtranslate.camera.render.rasterizeWordOutlines
+import com.playtranslate.camera.render.rasterizeWordUnderlines
 import com.playtranslate.camera.render.wordIndexAt
 import com.playtranslate.camera.render.SnapshotCore
 import com.playtranslate.camera.render.WarpOverlayView
@@ -1320,7 +1320,7 @@ class CameraSession(
     ): List<RasterRegion> = when (shown) {
         is Shown.Boxes -> OverlayRasterizer(context, OverlayRenderConfig.from(prefs))
             .rasterize(shown.boxes, auW, auH, shown.trackKeys, renderScale = scale, previous = previous)
-        is Shown.Words -> rasterizeWordOutlines(
+        is Shown.Words -> rasterizeWordUnderlines(
             context, shown.words.map { it.box }, shown.words.map { it.lineKey }, scale,
         )
     }

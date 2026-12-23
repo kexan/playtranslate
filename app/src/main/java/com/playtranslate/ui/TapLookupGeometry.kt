@@ -39,6 +39,9 @@ internal object TapLookupGeometry {
         val angleDeg: Float = 0f,
         val pivotX: Float = 0f,
         val pivotY: Float = 0f,
+        /** True for an upright vertical column, whose underline runs down
+         *  the column near its right edge rather than across the box. */
+        val vertical: Boolean = false,
     ) {
         /** The box's axis-aligned bounds on screen: [rect] itself on an
          *  upright line, the bounds of its four corners turned by
@@ -153,6 +156,7 @@ internal object TapLookupGeometry {
                 vertical -> WordBox(
                     lineIndex, p.tokenIndex, p.charOffset, p.surface,
                     RectF(bounds.left - crossPad, lo[i], bounds.right + crossPad, hi[i]),
+                    vertical = true,
                 )
                 else -> WordBox(
                     lineIndex, p.tokenIndex, p.charOffset, p.surface,

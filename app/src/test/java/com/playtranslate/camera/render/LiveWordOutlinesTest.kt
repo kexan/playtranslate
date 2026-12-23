@@ -7,6 +7,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.camera.tracker.Homography
 import com.playtranslate.overlayThemedContext
 import com.playtranslate.ui.TapLookupGeometry
+import com.playtranslate.ui.WordBoxesView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -16,8 +17,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The live camera preview's Definitions outlines: each word's box becomes
- * one warpable raster ([rasterizeWordOutlines]), index for index with the
+ * The live camera preview's Definitions underlines: each word's box becomes
+ * one warpable raster ([rasterizeWordUnderlines]), index for index with the
  * words, and a tap finds the word under it through the warp view's own
  * matrices ([WarpOverlayView.regionIndexAt]), wherever the tracker has
  * moved it.
@@ -27,15 +28,22 @@ import org.robolectric.annotation.GraphicsMode
 class LiveWordOutlinesTest {
 
     private val ctx: Context = overlayThemedContext(ApplicationProvider.getApplicationContext())
+    private val density = ctx.resources.displayMetrics.density
 
     private fun word(left: Float, top: Float, right: Float, bottom: Float, surface: String = "w") =
         TapLookupGeometry.WordBox(0, 0, 0, surface, RectF(left, top, right, bottom))
+
+    private fun horizontalUnderlineY(bottom: Float): Int =
+        kotlin.math.floor(bottom - WordBoxesView.UNDERLINE_OFFSET_DP * density).toInt()
+
+    private fun verticalUnderlineX(right: Float): Int =
+        kotlin.math.floor(right - WordBoxesView.UNDERLINE_OFFSET_DP * density).toInt()
 
     // ── rasters ──────────────────────────────────────────────────────────
 
     @Test fun `every word gets one raster, in order, covering its box and riding its line`() {
         val words = listOf(word(100f, 100f, 200f, 130f), word(210f, 100f, 300f, 130f), word(50f, 300f, 90f, 330f))
-        val regions = rasterizeWordOutlines(ctx, words, trackKeys = listOf(0, 0, 1), renderScale = 2f)
+        val regions = rasterizeWordUnderlines(ctx, words, trackKeys = listOf(0, 0, 1), renderScale = 2f)
 
         assertEquals(3, regions.size)
         for ((i, region) in regions.withIndex()) {
@@ -48,26 +56,46 @@ class LiveWordOutlinesTest {
         assertEquals(listOf(0, 0, 1), regions.map { it.trackKey })
     }
 
-    @Test fun `the outline is drawn, and its middle is left clear`() {
-        val regions = rasterizeWordOutlines(ctx, listOf(word(100f, 100f, 200f, 160f)), listOf(0), renderScale = 1f)
+    @Test fun `the underline is drawn, its box top and middle stay clear, and the bitmap covers it`() {
+        val regions = rasterizeWordUnderlines(ctx, listOf(word(100f, 100f, 200f, 160f)), listOf(0), renderScale = 1f)
         val bmp = regions[0].bitmap
         val r = regions[0].auRect
-        // Along the box's top edge, away from the rounded corners.
-        val onEdge = bmp.getPixel(150 - r.left, 100 - r.top)
+        val y = horizontalUnderlineY(160f)
+        // On the bottom underline, away from the rounded ends.
+        val onLine = bmp.getPixel(150 - r.left, y - r.top)
         val inside = bmp.getPixel(150 - r.left, 130 - r.top)
-        assertTrue("the edge is stroked", android.graphics.Color.alpha(onEdge) > 0)
+        val topEdge = bmp.getPixel(150 - r.left, 100 - r.top)
+        assertTrue("the underline is stroked", android.graphics.Color.alpha(onLine) > 0)
         assertEquals("the word itself is not covered", 0, android.graphics.Color.alpha(inside))
+        assertEquals("the top edge is not stroked", 0, android.graphics.Color.alpha(topEdge))
+        assertTrue("${r} covers the underline", r.left <= 101 && r.top <= y && r.right >= 199 && r.bottom > y)
+    }
+
+    @Test fun `a vertical column's underline runs down the right edge`() {
+        val vertical = TapLookupGeometry.WordBox(
+            0, 0, 0, "縦", RectF(100f, 100f, 160f, 200f), vertical = true,
+        )
+        val regions = rasterizeWordUnderlines(ctx, listOf(vertical), listOf(0), renderScale = 1f)
+        val bmp = regions[0].bitmap
+        val r = regions[0].auRect
+        val x = verticalUnderlineX(160f)
+        val onLine = bmp.getPixel(x - r.left, 150 - r.top)
+        val inside = bmp.getPixel(130 - r.left, 150 - r.top)
+        val leftEdge = bmp.getPixel(100 - r.left, 150 - r.top)
+        assertTrue("the vertical underline is stroked", android.graphics.Color.alpha(onLine) > 0)
+        assertEquals("the box interior is clear", 0, android.graphics.Color.alpha(inside))
+        assertEquals("the left edge is not stroked", 0, android.graphics.Color.alpha(leftEdge))
     }
 
     @Test fun `a box with no size still gets a raster, so the regions stay index for index with the words`() {
         val words = listOf(word(100f, 100f, 100f, 100f), word(210f, 100f, 300f, 130f))
-        val regions = rasterizeWordOutlines(ctx, words, listOf(0, 0), renderScale = 1f)
+        val regions = rasterizeWordUnderlines(ctx, words, listOf(0, 0), renderScale = 1f)
         assertEquals(2, regions.size)
         assertTrue(regions[0].bitmap.width >= 1 && regions[0].bitmap.height >= 1)
     }
 
     @Test fun `no words, no rasters`() {
-        assertTrue(rasterizeWordOutlines(ctx, emptyList(), emptyList(), 1f).isEmpty())
+        assertTrue(rasterizeWordUnderlines(ctx, emptyList(), emptyList(), 1f).isEmpty())
     }
 
     // ── the tap ──────────────────────────────────────────────────────────
@@ -78,7 +106,7 @@ class LiveWordOutlinesTest {
     private fun warp(vararg words: TapLookupGeometry.WordBox): WarpOverlayView {
         val view = WarpOverlayView(ctx)
         view.layout(0, 0, 800, 600)
-        view.setRegions(rasterizeWordOutlines(ctx, words.toList(), words.map { 0 }, renderScale = 1f), 800, 600)
+        view.setRegions(rasterizeWordUnderlines(ctx, words.toList(), words.map { 0 }, renderScale = 1f), 800, 600)
         view.applyHomography(Homography.IDENTITY)
         return view
     }
