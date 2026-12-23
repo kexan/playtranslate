@@ -266,16 +266,16 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         startWordLookup()
-        awaitUntil("two-button controls") {
+        val expected = currentControls(addable = true).copy(twoGrades = true)
+        awaitUntil("two-button controls with Add visible") {
             val controls = jitenRow().jiten
-            controls != null && controls.twoGrades &&
+            controls == expected &&
                 controls.jitenAgainAction() != null &&
                 controls.jitenGoodAction() != null &&
                 controls.jitenHardAction() == null &&
                 controls.jitenEasyAction() == null
         }
-        val controls = jitenRow().jiten!!
-        assertEquals(currentControls(addable = true).copy(twoGrades = true), controls)
+        assertEquals(expected, jitenRow().jiten)
         val reviewsBefore = transport.calls.count { it.url.endsWith("/srs/review") }
         val boundHard = DefAction.jitenHard(repo.currentAccountGeneration())
         val boundEasy = DefAction.jitenEasy(repo.currentAccountGeneration())
