@@ -23,10 +23,12 @@ import com.playtranslate.ask.AskPresetEdit
 import com.playtranslate.ask.AskState
 import com.playtranslate.ask.Explanation
 import com.playtranslate.deferredCompletionNeeded
+import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.TranslationResult
 import com.playtranslate.overlay.OverlayHost
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -74,6 +76,10 @@ class TranslationResultContent(
     /** Whether the soft keyboard is up over this page's window
      *  ([keyboardShownOver]). A parameter so a test can raise one. */
     private val keyboardShown: () -> Boolean = { keyboardShownOver(root) },
+    /** Repository the source text's Jiten status highlighter resolves and
+     *  checks through; null uses the app's shared repository. A parameter so
+     *  a test can inject a fake-backed one. */
+    jitenRepository: JitenRepository? = null,
 ) {
     interface Host {
         /** The host view tree is still live — guards every async re-entry. */
@@ -254,6 +260,14 @@ class TranslationResultContent(
     val ask: AskSectionBinder
     private val lookupsRenderer: WordLookupsRenderer
 
+    /** The source text's Jiten status highlighting: the latest tap spans,
+     *  the in-flight color load and its generation. */
+    private val jitenHighlighter = JitenOverlayHighlighter(ctx, prefs, jitenRepository)
+    private var currentSourceSpans: List<SourceWordLookup.TapSpan> = emptyList()
+    private var jitenHighlightsJob: Job? = null
+    private var jitenHighlightGeneration = 0
+    private var jitenChangesJob: Job? = null
+
     /** The note a card of the sentence on show starts with
      *  ([sentenceCardNote]): the Ask section's answer, when one stands
      *  (the session's, which is bound to the sentence on show), and the
@@ -324,7 +338,13 @@ class TranslationResultContent(
             scope = { host.scope },
             isAlive = { host.isAlive },
             awaitEnterSettled = { host.awaitEnterSettled() },
+            onSpansChanged = { spans -> onSourceSpansChanged(spans) },
         )
+        jitenChangesJob = host.scope.launch {
+            jitenHighlighter.changes(prefs.sourceLangId).collect {
+                if (host.isAlive) requestJitenSourceHighlights()
+            }
+        }
         binder.tvOriginal.onTapAtOffset = { offset -> sourceLens.onTapAtOffset(offset) }
         binder.editAvailable = host.editAvailable
         // Copy / show-hide / furigana toggle / speak live in the binder;
@@ -633,6 +653,42 @@ class TranslationResultContent(
      *  (immediate in-app), unless a newer lookup state arrived first. */
     fun renderWordLookups(state: WordLookupsState) = lookupsRenderer.render(state)
 
+    /** The source tap spans changed: remember them and repaint Jiten status
+     *  colors for the words (or clear when there are none). */
+    private fun onSourceSpansChanged(spans: List<SourceWordLookup.TapSpan>) {
+        if (!host.isAlive) return
+        currentSourceSpans = spans
+        requestJitenSourceHighlights()
+    }
+
+    /**
+     * Recompute the source text's Jiten colors for [currentSourceSpans],
+     * cancelling any earlier load. Empty spans clear immediately. A load is
+     * published only while it is still the latest request, the host is
+     * alive, and the highlighter confirms the account/eligibility are still
+     * current; otherwise the colors are cleared rather than painted stale.
+     */
+    private fun requestJitenSourceHighlights() {
+        jitenHighlightsJob?.cancel()
+        jitenHighlightsJob = null
+        val spans = currentSourceSpans
+        val generation = ++jitenHighlightGeneration
+        if (spans.isEmpty()) {
+            binder.setJitenHighlights(emptyMap())
+            return
+        }
+        if (!host.isAlive) return
+        jitenHighlightsJob = host.scope.launch {
+            val result = jitenHighlighter.highlightsForSpans(prefs.sourceLangId, spans)
+            if (!host.isAlive || generation != jitenHighlightGeneration) return@launch
+            if (result.isCurrent()) {
+                binder.setJitenHighlights(result.colors)
+            } else {
+                binder.setJitenHighlights(emptyMap())
+            }
+        }
+    }
+
     /** Deferred-translation trigger funnel, the over-game panel's rule
      *  ([deferredCompletionNeeded], which its maybeCompleteDeferred applies):
      *  ask the host to run the skipped translation when the bound Ready
@@ -821,8 +877,13 @@ class TranslationResultContent(
     }
 
     /** Tear down: the lens, the popovers, the sections' speak job, the Words
-     *  card's page, the keyboard watch. Idempotent. */
+     *  card's page, the Jiten color load/watch, the keyboard watch. Idempotent. */
     fun release() {
+        jitenChangesJob?.cancel()
+        jitenChangesJob = null
+        jitenHighlightsJob?.cancel()
+        jitenHighlightsJob = null
+        currentSourceSpans = emptyList()
         sourceLens.dismiss()
         popovers.release()
         binder.release()

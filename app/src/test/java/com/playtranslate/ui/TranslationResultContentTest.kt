@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Point
 import android.os.Bundle
 import android.os.Looper
+import android.text.Spanned
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -14,6 +15,7 @@ import android.widget.Button
 import android.widget.TextView
 import androidx.core.view.allViews
 import androidx.test.core.app.ApplicationProvider
+import com.playtranslate.TestSecretCodec
 import com.playtranslate.OverlayMode
 import com.playtranslate.Prefs
 import com.playtranslate.R
@@ -24,11 +26,22 @@ import com.playtranslate.ask.AskQuestion
 import com.playtranslate.ask.AskState
 import com.playtranslate.ask.CarriedAnswer
 import com.playtranslate.ask.Explanation
+import com.playtranslate.jiten.JitenCache
+import com.playtranslate.jiten.JitenClient
+import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.RecordingTransport
 import com.playtranslate.language.AnnotatedSpan
 import com.playtranslate.language.InflectionTag
+import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SentenceAnnotation
 import com.playtranslate.language.SourceLangId
+import com.playtranslate.language.SourceLanguageEngine
+import com.playtranslate.language.SourceLanguageEngines
+import com.playtranslate.language.SourceLanguageProfiles
 import com.playtranslate.language.TokenSpan
+import com.playtranslate.model.DictionaryEntry
+import com.playtranslate.model.DictionaryResponse
+import com.playtranslate.model.Headword
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.PendingTranslation
 import com.playtranslate.model.TextSegments
@@ -52,6 +65,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -61,6 +75,10 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.util.ReflectionHelpers
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Pins [TranslationResultContent]'s shell contract — what the in-app
@@ -1472,6 +1490,122 @@ class TranslationResultContentTest {
             assertEquals("offered again on the result already on show", View.VISIBLE, view(R.id.btnTranslationService).visibility)
         } finally {
             TranslationBackendRegistry.close()
+        }
+    }
+
+    private class JitenFakeEngine(
+        private val lookupWord: suspend (String, String?) -> DictionaryResponse?,
+    ) : SourceLanguageEngine {
+        override val profile = SourceLanguageProfiles[SourceLangId.JA]
+        override suspend fun preload(): PreloadResult = PreloadResult.Success
+        override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
+        override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
+            lookupWord(word, reading)
+        override fun close() {}
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private val engines: ConcurrentHashMap<SourceLangId, SourceLanguageEngine>
+        get() = ReflectionHelpers.getStaticField(SourceLanguageEngines::class.java, "cache")
+
+    private fun jitenColorAt(offset: Int): Int? {
+        val text = content.binder.tvOriginal.text as? Spanned ?: return null
+        val spans = text.getSpans(0, text.length, JitenSourceColorSpan::class.java)
+        return spans.firstOrNull {
+            offset >= text.getSpanStart(it) && offset < text.getSpanEnd(it)
+        }?.foregroundColor
+    }
+
+    private fun waitUntil(message: String, timeoutMs: Long = 5000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() > deadline) fail(message)
+            idle()
+            Thread.sleep(5)
+        }
+    }
+
+    // ── Jiten source-text highlighting ──────────────────────────────────
+
+    @Test
+    fun `Jiten status colors follow source tap spans and clear when spans clear or status display turns off`() {
+        val prefs = Prefs(activity, TestSecretCodec())
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        prefs.jitenShowStatus = true
+        val dir = Files.createTempDirectory("content-jiten").toFile()
+        val transport = RecordingTransport()
+        val repo = JitenRepository(prefs, JitenClient(transport), JitenCache(File(dir, "cache.json")))
+        val entries = mapOf(
+            "猫" to DictionaryEntry(
+                slug = "猫", packId = 10, isCommon = false, tags = emptyList(),
+                jlpt = emptyList(), headwords = listOf(Headword("猫", "ねこ")), senses = emptyList(),
+            ),
+            "食べる" to DictionaryEntry(
+                slug = "食べる", packId = 3, isCommon = false, tags = emptyList(),
+                jlpt = emptyList(), headwords = listOf(Headword("食べる", "たべる")), senses = emptyList(),
+            ),
+        )
+        SourceLanguageEngines.release(SourceLangId.JA)
+        engines[SourceLangId.JA] = JitenFakeEngine { word, _ ->
+            entries[word]?.let { DictionaryResponse(listOf(it)) }
+        }
+        try {
+            content.release()
+            root = LayoutInflater.from(activity).inflate(R.layout.fragment_translation_result, null)
+            activity.setContentView(root)
+            host = FakeHost(activity, scope)
+            content = TranslationResultContent(
+                root, activity, prefs, vm, host,
+                keyboardShown = { keyboard },
+                jitenRepository = repo,
+            )
+            val text = "猫が食べる。"
+            content.render(ResultState.Ready(result(text, "The cat eats.")))
+            idle()
+            val analyzed = WordLookupsState.Analyzed(
+                tokenSpans = listOf(
+                    TokenSpan("猫", "猫", "ねこ"),
+                    TokenSpan("食べる", "食べる", "たべる"),
+                ),
+                annotation = SentenceAnnotation(text, SourceLangId.JA, 0, emptyList()),
+                phrases = emptyList(),
+            )
+            transport.respond(
+                200,
+                """{"resolved":[{"word":"猫","reading":"ねこ","wordId":10,"readingIndex":0},""" +
+                    """{"word":"食べる","reading":"たべる","wordId":3,"readingIndex":0}]}""",
+            )
+            transport.respond(200, """{"result":[[0],[4]]}""")
+            content.renderWordLookups(analyzed)
+
+            waitUntil("precondition: Jiten colors land on the source words") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
+            }
+            assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
+            assertEquals(JITEN_COLOR_DUE, jitenColorAt(2))
+            assertEquals("one resolve + one state batch", 2, transport.calls.size)
+
+            // Clearing the tap spans clears the colors immediately.
+            content.renderWordLookups(WordLookupsState.Idle)
+            idle()
+            assertNull(jitenColorAt(0))
+            assertNull(jitenColorAt(2))
+
+            // Spans return: colors repaint (resolution cached, only states re-read).
+            transport.respond(200, """{"result":[[0],[4]]}""")
+            content.renderWordLookups(analyzed)
+            waitUntil("Jiten colors repaint when spans return") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
+            }
+
+            // Status display off recomputes/clears the current highlights.
+            prefs.jitenShowStatus = false
+            waitUntil("status display off clears Jiten colors") {
+                jitenColorAt(0) == null && jitenColorAt(2) == null
+            }
+        } finally {
+            SourceLanguageEngines.release(SourceLangId.JA)
+            dir.deleteRecursively()
         }
     }
 

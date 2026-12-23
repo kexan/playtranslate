@@ -31,6 +31,9 @@ internal class WordLookupsRenderer(
      *  stale. Not called when the ranges are the same and only the readings
      *  changed, which is what the rows settling after their analysis does. */
     private val onSpanRangesChanged: () -> Unit = {},
+    /** The tap spans now shown (empty when cleared) so a surface can paint
+     *  status colors over the words. Called on every lookup state. */
+    private val onSpansChanged: (List<SourceWordLookup.TapSpan>) -> Unit = {},
 ) {
     /** Bumped per render so a build held at the enter-settle gate lands
      *  only if no newer lookup state arrived. */
@@ -95,5 +98,6 @@ internal class WordLookupsRenderer(
         val moved = spans.map { it.range } != lens.wordSpans.map { it.range }
         lens.wordSpans = spans
         if (moved) onSpanRangesChanged()
+        onSpansChanged(spans)
     }
 }

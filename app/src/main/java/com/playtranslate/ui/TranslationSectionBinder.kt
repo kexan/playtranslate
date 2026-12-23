@@ -9,6 +9,7 @@ import android.text.TextPaint
 import android.text.Spanned
 import android.text.StaticLayout
 import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.View
 import android.widget.ImageView
@@ -28,6 +29,11 @@ import com.playtranslate.themeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.Locale
+
+/** Foreground color span for Jiten status-colored source text. Its own type
+ *  so stripping and re-applying Jiten colors cannot clobber other foreground
+ *  styling. */
+internal class JitenSourceColorSpan(color: Int) : ForegroundColorSpan(color)
 
 /** A results section card's fill at [alpha] (0 to 1) of the theme's card
  *  colour: what the capture sheet tints its section cards with so its
@@ -198,6 +204,11 @@ class TranslationSectionBinder(
      *  rebuilding the spannable. */
     private var highlightedRange: IntRange? = null
 
+    /** JitenReader status colors for the source text, keyed by char range.
+     *  Cleared when a different source text binds; re-applied after every
+     *  text swap (furigana, word highlight). */
+    private var jitenColors: Map<IntRange, Int> = emptyMap()
+
     /** Bumped on every [applyFurigana] call so an in-flight async render can tell
      *  it's been superseded and bail before stamping stale spans. */
     private var furiganaRenderToken = 0
@@ -322,8 +333,9 @@ class TranslationSectionBinder(
         // a ReplacementSpan that inserts no characters), so equal text means the
         // source is unchanged — leave the existing furigana/highlight spans in place.
         if (newText == tvOriginal.text?.toString()) return
+        jitenColors = emptyMap()
         setSourceSegments(segments)  // plain text (drops any old spans)
-        applyFurigana()              // repaints ruby (async) + re-attaches the highlight
+        applyFurigana()              // repaints ruby (async) + re-attaches decorations
     }
 
     private fun setSourceSegments(segments: List<com.playtranslate.model.TextSegment>) {
@@ -405,9 +417,9 @@ class TranslationSectionBinder(
         val plainText = tvOriginal.text.toString()
         if (!active || plainText.isEmpty()) {
             tvOriginal.text = plainText
-            // The text reference just got swapped, so any active accent highlight
-            // span was dropped — re-attach it from the tracked range.
-            highlightedRange?.let { setWordHighlight(it) }
+            // The text reference just got swapped, so any active highlight +
+            // Jiten colors were dropped — re-attach them from tracked state.
+            applyDecorations()
             // Furigana off → the source shrank; let the panel re-fit to it.
             onSourceTextHeightChanged?.invoke()
             return
@@ -438,8 +450,8 @@ class TranslationSectionBinder(
                 }
                 tvOriginal.text = spannable
             }
-            // Re-attach the accent highlight dropped by the text swap.
-            highlightedRange?.let { setWordHighlight(it) }
+            // Re-attach the accent highlight + Jiten colors dropped by the swap.
+            applyDecorations()
             // The furigana spans changed the source's rendered height — let the
             // panel re-fit so the now-taller text doesn't eat its bottom buffer.
             onSourceTextHeightChanged?.invoke()
@@ -454,24 +466,60 @@ class TranslationSectionBinder(
      * tap on either surface.
      */
     fun setWordHighlight(range: IntRange?) {
+        if (tvOriginal.text == null) return
+        highlightedRange = range
+        applyDecorations()
+    }
+
+    /** Paint JitenReader status colors over the source text by char range;
+     *  an empty map clears them. Preserves furigana and the active word
+     *  highlight. */
+    fun setJitenHighlights(colors: Map<IntRange, Int>) {
+        if (colors == jitenColors) return
+        jitenColors = colors
+        applyDecorations()
+    }
+
+    /** Rebuild the source text's spannable in place, re-attaching the active
+     *  accent highlight and Jiten status colors over whatever spans (furigana)
+     *  the text currently carries. */
+    private fun applyDecorations() {
         val current = tvOriginal.text ?: return
         val rebuilt = SpannableString(current)
         rebuilt.getSpans(0, rebuilt.length, BackgroundColorSpan::class.java)
             .forEach { rebuilt.removeSpan(it) }
-        highlightedRange = range
-        if (range != null) {
-            val safeEnd = (range.last + 1).coerceAtMost(rebuilt.length)
-            val safeStart = range.first.coerceAtLeast(0).coerceAtMost(safeEnd)
+        highlightedRange?.let { addHighlightSpan(rebuilt, it) }
+        rebuilt.getSpans(0, rebuilt.length, JitenSourceColorSpan::class.java)
+            .forEach { rebuilt.removeSpan(it) }
+        addJitenColorSpans(rebuilt)
+        tvOriginal.text = rebuilt
+    }
+
+    private fun addHighlightSpan(rebuilt: SpannableString, range: IntRange) {
+        val safeEnd = (range.last + 1).coerceIn(0, rebuilt.length)
+        val safeStart = range.first.coerceIn(0, safeEnd)
+        if (safeStart < safeEnd) {
+            val accentBg = withAlpha(ctx.themeColor(R.attr.ptAccent), 0.30f)
+            rebuilt.setSpan(
+                BackgroundColorSpan(accentBg),
+                safeStart, safeEnd,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+        }
+    }
+
+    private fun addJitenColorSpans(rebuilt: SpannableString) {
+        for ((range, color) in jitenColors) {
+            val safeEnd = (range.last + 1).coerceIn(0, rebuilt.length)
+            val safeStart = range.first.coerceIn(0, safeEnd)
             if (safeStart < safeEnd) {
-                val accentBg = withAlpha(ctx.themeColor(R.attr.ptAccent), 0.30f)
                 rebuilt.setSpan(
-                    BackgroundColorSpan(accentBg),
+                    JitenSourceColorSpan(color),
                     safeStart, safeEnd,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
                 )
             }
         }
-        tvOriginal.text = rebuilt
     }
 
     private fun withAlpha(color: Int, alpha: Float): Int {
