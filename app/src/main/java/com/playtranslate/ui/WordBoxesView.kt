@@ -39,6 +39,9 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
 
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
 
+    /** Per-box outline colors by index; boxes without one use [accent]. */
+    private var highlights: Map<Int, Int> = emptyMap()
+
     /** The box the spotlight leaves undimmed and the glow is around, or
      *  none (no dimming, no glow). */
     private var highlighted: Int? = null
@@ -146,9 +149,18 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
     /** The outlined boxes stroked, over the spotlight and its glow. */
     private val boxesView = object : View(context) {
         private val stroke = strokePaint(accent, dp(BOX_STROKE_DP))
+        private val highlightStrokes = HashMap<Int, Paint>()
 
         override fun onDraw(canvas: Canvas) {
-            for (box in outlinedBoxes) strokeBox(canvas, box, stroke, boxRadius)
+            val only = outlined
+            for (i in boxes.indices) {
+                if (only != null && i !in only) continue
+                val color = highlights[i]
+                val paint = if (color == null) stroke else highlightStrokes.getOrPut(color) {
+                    strokePaint(color, stroke.strokeWidth)
+                }
+                strokeBox(canvas, boxes[i], paint, boxRadius)
+            }
         }
     }
 
@@ -169,8 +181,18 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
     /** Show [list]. */
     fun setBoxes(list: List<TapLookupGeometry.WordBox>) {
         boxes = list
+        highlights = emptyMap()
         boxesView.invalidate()
         showHighlight()
+    }
+
+    /** Stroke the box at each index with [colors]'s color; boxes without one
+     *  use the default accent. Null clears every box's highlight. */
+    fun setHighlights(colors: Map<Int, Int>?) {
+        val next = colors.orEmpty()
+        if (highlights == next) return
+        highlights = next
+        boxesView.invalidate()
     }
 
     /** Draw the outlines of the boxes at [only] alone, the others' hidden

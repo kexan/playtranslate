@@ -2,6 +2,7 @@ package com.playtranslate.ui
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Rect
 import android.hardware.input.InputManager
 import android.os.Looper
@@ -20,6 +21,7 @@ import com.playtranslate.audio.FakeSpeech
 import com.playtranslate.audio.AudioRequest
 import com.playtranslate.R
 import com.playtranslate.displaySizePx
+import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.overlay.OverlayHost
@@ -31,8 +33,10 @@ import com.playtranslate.translation.TranslationBackendRegistry
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1060,6 +1064,175 @@ class WordLookupSessionTest {
             assertEquals("L1: the left", listOf(false), steps)
         } finally {
             hooked.release()
+        }
+    }
+
+    // ── Jiten highlights ────────────────────────────────────────────────
+
+    private fun highlightSession(
+        highlightLoader: suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> Map<Pair<Int, Int>, Int>,
+    ): Pair<WordLookupSession, WordBoxesView> {
+        val v = WordBoxesView(overlayThemedContext(ctx))
+        val s = WordLookupSession(
+            kit = LookupLensKit.overGame(
+                context = ctx,
+                displayCtx = ctx,
+                wm = wm,
+                overlayHost = host,
+                displayId = Display.DEFAULT_DISPLAY,
+            ),
+            density = ctx.resources.displayMetrics.density,
+            view = v,
+            scope = scope,
+            tokenize = { tokenizer(it) },
+            onEnded = {},
+            onBoxesSettled = { settled += it },
+            jitenHighlights = highlightLoader,
+        )
+        return s to v
+    }
+
+    private fun settleSession(s: WordLookupSession) {
+        val deadline = System.currentTimeMillis() + 3000
+        while (s.pending && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun awaitHighlight(what: String, done: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 3000
+        while (!done()) {
+            shadowOf(Looper.getMainLooper()).idle()
+            check(System.currentTimeMillis() < deadline) { "never: $what" }
+            Thread.sleep(5)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test fun `Jiten highlights apply after boxes land and survive relocate and status updates`() {
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        val (s, v) = highlightSession { _, _ ->
+            started.complete(Unit)
+            gate.await()
+            mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE)
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            assertFalse("boxes do not wait for Jiten highlights", s.pending)
+            assertEquals(listOf("hello", "world"), v.shownBoxes.map { it.surface })
+            awaitHighlight("highlight loader starts") { started.isCompleted }
+            assertTrue("no highlight before the loader answers", v.field<Map<Int, Int>>("highlights").isEmpty())
+
+            gate.complete(Unit)
+            awaitHighlight("highlights applied") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.RED, 1 to Color.BLUE)
+            }
+            assertEquals(
+                mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+
+            assertTrue(
+                "relocate accepts the same lines moved",
+                s.relocate(listOf(line("hello world", 340, (0 until 11).map { 100 + it * 20 }))),
+            )
+            assertEquals(
+                "relocate reapplies the cached highlights",
+                mapOf(0 to Color.RED, 1 to Color.BLUE),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+
+            s.updateJitenHighlight("world", listOf(JitenStatusKind.DUE))
+            assertEquals(
+                mapOf(0 to Color.RED, 1 to JITEN_COLOR_DUE),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+            s.updateJitenHighlight("hello", listOf(JitenStatusKind.MASTERED))
+            assertEquals(
+                "a default-accent state removes that word's highlight",
+                mapOf(1 to JITEN_COLOR_DUE),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+            s.updateJitenHighlight("world", null)
+            assertTrue(
+                "null kinds removes the highlight",
+                v.field<Map<Int, Int>>("highlights").isEmpty(),
+            )
+        } finally {
+            s.release()
+        }
+        assertTrue("release clears the view's highlights", v.field<Map<Int, Int>>("highlights").isEmpty())
+        assertTrue(
+            "release clears the cached token colors",
+            s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty(),
+        )
+    }
+
+    @Test fun `a new load cancels and ignores a stale Jiten highlight result`() {
+        val firstStarted = CompletableDeferred<Unit>()
+        val firstGate = CompletableDeferred<Unit>()
+        var calls = 0
+        val (s, v) = highlightSession { _, _ ->
+            if (++calls == 1) {
+                firstStarted.complete(Unit)
+                withContext(NonCancellable) { firstGate.await() }
+                mapOf((0 to 0) to Color.RED)
+            } else {
+                mapOf((0 to 0) to Color.BLUE)
+            }
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("first highlight loader starts") { firstStarted.isCompleted }
+
+            val other = line("other", 300, (0 until 5).map { 500 + it * 20 })
+            s.load(listOf(other), null, 0L)
+            settleSession(s)
+            awaitHighlight("the new load's highlights apply") {
+                v.field<Map<Int, Int>>("highlights") == mapOf(0 to Color.BLUE)
+            }
+
+            firstGate.complete(Unit)
+            repeat(20) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertEquals(
+                "an older load's result cannot overwrite the new load's colors",
+                mapOf(0 to Color.BLUE),
+                v.field<Map<Int, Int>>("highlights"),
+            )
+            assertEquals(
+                mapOf((0 to 0) to Color.BLUE),
+                s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
+            )
+        } finally {
+            s.release()
+        }
+    }
+
+    @Test fun `a failed Jiten highlight loader leaves the boxes and default outlines up`() {
+        var called = false
+        val (s, v) = highlightSession { _, _ ->
+            called = true
+            error("highlights unavailable")
+        }
+        try {
+            s.load(listOf(helloWorld), null, 0L)
+            settleSession(s)
+            awaitHighlight("loader ran") { called }
+            assertEquals(listOf("hello", "world"), v.shownBoxes.map { it.surface })
+            assertFalse(s.pending)
+            assertFalse(s.hasCard)
+            assertTrue(v.field<Map<Int, Int>>("highlights").isEmpty())
+            assertTrue(s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights").isEmpty())
+        } finally {
+            s.release()
         }
     }
 

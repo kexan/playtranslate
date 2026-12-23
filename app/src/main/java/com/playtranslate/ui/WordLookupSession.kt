@@ -4,6 +4,7 @@ import android.graphics.Rect
 import android.util.Log
 import android.view.KeyEvent
 import com.playtranslate.OcrManager
+import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.language.TextOrientation
 import com.playtranslate.language.TokenSpan
 import kotlinx.coroutines.CancellationException
@@ -74,6 +75,11 @@ internal class WordLookupSession(
      *  Null, for a host with no pill the shoulder buttons drive, leaves
      *  those keys unhandled on the card. */
     onShoulderKey: ((toRight: Boolean) -> Unit)? = null,
+    /** Loads the Jiten outline colors of the boxed tokens, keyed by
+     *  `(lineIndex, tokenIndex)`. Runs off the boxes' critical path, after
+     *  they land; absence or failure leaves the default accent outline. */
+    private val jitenHighlights:
+        (suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> Map<Pair<Int, Int>, Int>)? = null,
 ) {
     private val magnifier = kit.magnifier
     private val lookup = kit.lookup
@@ -82,6 +88,16 @@ internal class WordLookupSession(
     private var lineTokens: List<List<TokenSpan>> = emptyList()
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
     private var job: Job? = null
+    private var highlightsJob: Job? = null
+
+    /** The current token outline colors, keyed by `(lineIndex, tokenIndex)`;
+     *  reapplied when [relocate] rebuilds the boxes, and updated by
+     *  [updateJitenHighlight]. */
+    private var tokenHighlights: Map<Pair<Int, Int>, Int> = emptyMap()
+
+    /** Identifies the latest [load]; a highlight result from an older load
+     *  is ignored even if its loader did not stop on cancellation. */
+    private var loadId = 0L
     private var closed = false
 
     /** An action of the card is closing it to put a page or an Activity up
@@ -142,9 +158,14 @@ internal class WordLookupSession(
      *  or is another word's now, closes. */
     fun load(lines: List<OcrManager.OcrLine>, screenshotPath: String?, capturedAtMs: Long) {
         job?.cancel()
+        highlightsJob?.cancel()
+        highlightsJob = null
+        loadId++
+        tokenHighlights = emptyMap()
         this.lines = lines
         lookup.setFrame(screenshotPath, capturedAtMs)
         pending = true
+        val thisLoad = loadId
         job = scope.launch {
             val tokens = try {
                 withContext(Dispatchers.Default) {
@@ -173,6 +194,20 @@ internal class WordLookupSession(
             // under it ([relocate]).
             if (selected?.let { boxes.getOrNull(it) } == cardBox) showSelection() else closeCard()
             onBoxesSettled(boxes.isNotEmpty())
+            val loader = jitenHighlights ?: return@launch
+            if (closed || thisLoad != loadId) return@launch
+            highlightsJob = scope.launch {
+                val colors = try {
+                    loader(this@WordLookupSession.lines, tokens)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyMap()
+                }
+                if (closed || thisLoad != loadId) return@launch
+                tokenHighlights = colors
+                applyHighlights()
+            }
         }
     }
 
@@ -203,8 +238,41 @@ internal class WordLookupSession(
         if (pending) return true
         boxes = boxAll(moved, lineTokens)
         view.setBoxes(boxes)
+        applyHighlights()
         showSelection()
         return true
+    }
+
+    /** Stroke each box with the cached Jiten color of its token; boxes
+     *  without one keep the default accent outline. */
+    private fun applyHighlights() {
+        val colors = boxes.mapIndexedNotNull { idx, b ->
+            tokenHighlights[b.lineIndex to b.tokenIndex]?.let { idx to it }
+        }.toMap()
+        view.setHighlights(colors)
+    }
+
+    /** A Jiten state change for the word [surface] (a review, a status
+     *  action): recolor every box showing that surface, or drop their
+     *  highlight for null/[kinds] with no highlight color. */
+    fun updateJitenHighlight(surface: String, kinds: List<JitenStatusKind>?) {
+        if (closed) return
+        val color = kinds?.let { jitenBoxHighlightColor(it) }
+        var changed = false
+        for (box in boxes) {
+            if (box.surface != surface) continue
+            val key = box.lineIndex to box.tokenIndex
+            if (color == null) {
+                if (tokenHighlights.containsKey(key)) {
+                    tokenHighlights = tokenHighlights - key
+                    changed = true
+                }
+            } else if (tokenHighlights[key] != color) {
+                tokenHighlights = tokenHighlights + (key to color)
+                changed = true
+            }
+        }
+        if (changed) applyHighlights()
     }
 
     /** The box of the word [surface] nearest to ([x], [y]), no farther from
@@ -401,7 +469,12 @@ internal class WordLookupSession(
     fun release() {
         if (closed) return
         closed = true
+        loadId++
         job?.cancel()
+        highlightsJob?.cancel()
+        highlightsJob = null
+        tokenHighlights = emptyMap()
+        view.setHighlights(emptyMap())
         pending = false
         lookup.destroy()
     }

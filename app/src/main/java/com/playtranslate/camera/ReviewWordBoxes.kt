@@ -8,6 +8,7 @@ import com.playtranslate.Prefs
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngines
 import com.playtranslate.language.TokenSpan
+import com.playtranslate.ui.JitenOverlayHighlighter
 import com.playtranslate.ui.LookupLensKit
 import com.playtranslate.ui.WordBoxesView
 import com.playtranslate.ui.WordLookupSession
@@ -108,6 +109,7 @@ internal class ReviewWordBoxes(
             host.addView(it, FrameLayout.LayoutParams(MATCH, MATCH))
         }
         val src = prefs.sourceLangId
+        val jitenHighlighter = JitenOverlayHighlighter(activity, prefs)
         lateinit var s: WordLookupSession
         s = WordLookupSession(
             // The card takes the keys while it is up, as the frozen frame's
@@ -123,6 +125,7 @@ internal class ReviewWordBoxes(
             // selection goes, as when the session closes it (Back).
             onEnded = { s.deselect() },
             onBoxesSettled = { if (session === s) onSettled(s) },
+            jitenHighlights = { lines, tokens -> jitenHighlighter.highlights(src, lines, tokens) },
         )
         session = s
         return s

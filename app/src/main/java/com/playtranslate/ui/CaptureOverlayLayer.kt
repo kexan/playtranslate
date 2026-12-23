@@ -402,6 +402,7 @@ internal class CaptureOverlayLayer(
                 holder.addView(it.spotlight, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
             }
         }
+        val jitenHighlighter = JitenOverlayHighlighter(context, prefs)
         val session = words ?: WordLookupSession(
             // The card acts in the app's context, as the drag lens's acts in
             // its service's: a page or Anki activity it starts is not tied
@@ -423,6 +424,7 @@ internal class CaptureOverlayLayer(
             onPageOpened = { onPageOpened?.let { it(); true } ?: false },
             onBoxesSettled = { has -> onBoxesSettled?.invoke(has) },
             onShoulderKey = onShoulderKey,
+            jitenHighlights = { lines, tokens -> jitenHighlighter.highlights(src, lines, tokens) },
         ).also { words = it }
         val load = { if (words === session) session.load(screenLines(d), screenshotPath, capturedAtMs) }
         if (isLaidOut && width > 0 && height > 0) load() else doOnNextLayout { load() }
