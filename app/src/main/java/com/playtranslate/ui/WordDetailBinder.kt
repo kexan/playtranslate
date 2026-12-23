@@ -913,7 +913,9 @@ class WordDetailBinder(
                                             content.paddingRight,
                                             twoPillsBottomPadding,
                                         )
-                                        if (!saving) {
+                                        if (saving) {
+                                            jitenPill.setLoading(true)
+                                        } else {
                                             jitenPill.setLoading(false)
                                         }
                                     } else {

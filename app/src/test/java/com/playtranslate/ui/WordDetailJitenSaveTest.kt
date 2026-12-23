@@ -373,6 +373,58 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `deck selection during gated save keeps loading pill until it finishes`() {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, RESOLVED)
+        transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
+        openWord("食べる")
+
+        jitenPill.performClick()
+        awaitUntil("add request in flight") { entered.isCompleted }
+        assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
+
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        awaitUntil("replacement account resets deck and hides save pill") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+
+        val newSession = runBlocking { repo.session()!! }
+        assertTrue(
+            runBlocking {
+                repo.selectDeck(newSession, JitenStudyDeck(12, "Replacement", 2))
+            },
+        )
+        awaitUntil("deck selection shows save pill still loading") {
+            jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).visibility != View.VISIBLE &&
+                (0 until jitenPill.childCount).any {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+
+        gate.complete(Unit)
+        awaitUntil("stale completion restores normal save pill") {
+            jitenPill.isVisible &&
+                jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        repeat(5) {
+            Thread.sleep(5)
+            idle()
+        }
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `current save still shows its success toast and restores the pill`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, ADDED)
