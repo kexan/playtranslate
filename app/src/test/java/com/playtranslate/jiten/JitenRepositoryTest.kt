@@ -343,7 +343,7 @@ class JitenRepositoryTest {
     }
 
     @Test
-    fun `addToDeck failed response after account or deck change reports account changed`() = runBlocking {
+    fun `addToDeck failed response after deck change keeps server failure and account change reports account changed`() = runBlocking {
         val deck = JitenStudyDeck(7, "Mining", 2)
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()
@@ -351,7 +351,8 @@ class JitenRepositoryTest {
         assertTrue(repo.selectDeck(baseSession, deck))
         val session = repo.session()!!
 
-        // Deck changes while a failing add is in flight.
+        // Deck changes while a failing add is in flight: the accepted dispatch
+        // keeps the server's failure instead of inventing an account change.
         val deckBase = CompletableDeferred<Unit>()
         val deckGate = SignalingGate(deckBase)
         transport.respondDelayed(503, """{}""", deckGate)
@@ -360,7 +361,9 @@ class JitenRepositoryTest {
         assertTrue(repo.selectDeck(session, JitenStudyDeck(8, "Other", 2)))
         deckBase.complete(Unit)
         val deckResult = withTimeout(5_000) { deckJob.await() }
-        assertTrue(deckResult.exceptionOrNull() is JitenAccountChangedException)
+        val deckError = deckResult.exceptionOrNull()
+        assertTrue("expected server failure, got $deckError", deckError is JitenApiException)
+        assertEquals(503, (deckError as JitenApiException).statusCode)
 
         // Account rotates while a failing add is in flight.
         val sessionAfterDeck = repo.session()!!
@@ -376,6 +379,30 @@ class JitenRepositoryTest {
         accountBase.complete(Unit)
         val accountResult = withTimeout(5_000) { accountJob.await() }
         assertTrue(accountResult.exceptionOrNull() is JitenAccountChangedException)
+    }
+
+    @Test
+    fun `addToDeck accepted response survives same-account deck switch during flight`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "Mining", 2)))
+        val session = repo.session()!!
+
+        val baseGate = CompletableDeferred<Unit>()
+        val gate = SignalingGate(baseGate)
+        transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate)
+        val job = async(Dispatchers.Default) { repo.addToDeck(session, JitenKey(1, 0), null) }
+        withTimeout(5_000) { gate.awaited.await() }
+        assertTrue(repo.selectDeck(session, JitenStudyDeck(8, "Other", 2)))
+        baseGate.complete(Unit)
+
+        val result = withTimeout(5_000) { job.await() }
+        val response = result.getOrThrow()
+        assertTrue(response.success)
+        assertEquals(true, response.sentenceStored)
+        assertEquals(1, transport.calls.count { it.url.endsWith("/srs/study-decks/7/words") })
+        assertEquals(0, transport.calls.count { it.url.endsWith("/srs/study-decks/8/words") })
     }
 
     @Test

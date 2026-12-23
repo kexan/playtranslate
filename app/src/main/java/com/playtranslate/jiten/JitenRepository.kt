@@ -683,8 +683,11 @@ class JitenRepository(
         val result = dispatchIfLocked({ isDeckCurrentLocked(session) }) {
             client.addDeckWord(session.apiKey, session.deckId, key, sentence, source)
         }
+        // Dispatch validated the deck token. Once accepted, a same-account
+        // deck switch must not discard the server's success; only an account
+        // change invalidates the session before publishing the outcome.
         return stateLock.withLock {
-            if (!isDeckCurrentLocked(session)) {
+            if (!isAccountCurrentLocked(session)) {
                 Result.failure(JitenAccountChangedException())
             } else {
                 result

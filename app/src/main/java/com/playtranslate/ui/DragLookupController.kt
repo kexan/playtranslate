@@ -195,9 +195,11 @@ class DragLookupController(
         jitenRepositoryOverride ?: JitenRepository.get(context.applicationContext)
     }
 
-    /** Per-identity Jiten status cache; a present key with null is a failed
-     *  or unresolved read, so it is not retried continuously. */
+    /** Per-identity Jiten status cache. A failed or non-authoritative read is
+     *  cached so controls stay hidden, and remembered in [jitenFailedStatuses]
+     *  so the next lookup/open retries instead of treating it as loaded. */
     private val jitenStatuses = HashMap<JitenWordIdentity, JitenResolvedStatus?>()
+    private val jitenFailedStatuses = HashSet<JitenWordIdentity>()
     private val jitenLoadJobs = HashMap<JitenWordIdentity, Job>()
     private val jitenIdentityVersions = HashMap<JitenWordIdentity, Long>()
     private var jitenVersionSeq = 0L
@@ -1180,6 +1182,7 @@ class DragLookupController(
         place: () -> Boolean = { true },
     ) {
         val popupData = resolved.word
+        retryFailedJitenStatuses()
         // Release-only side effects (only when lookup succeeded).
         lastWord = popupData.word
         lastSurface = popupData.surface
@@ -2007,6 +2010,7 @@ class DragLookupController(
         currentResolution = null
         secondaryLoading = false
         publishedJitenControls = emptyMap()
+        retryFailedJitenStatuses()
     }
 
     // ── Compact lens Jiten controls ─────────────────────────────────────
@@ -2056,10 +2060,29 @@ class DragLookupController(
     private fun onJitenAccountChanged() {
         jitenEpoch++
         jitenStatuses.clear()
+        jitenFailedStatuses.clear()
         jitenIdentityVersions.clear()
         jitenLoadJobs.values.toList().forEach { it.cancel() }
         jitenLoadJobs.clear()
         republishIfJitenChanged()
+    }
+
+    /** Cache [status] for controls; a failed or non-authoritative read stays
+     *  marked for retry on the next lookup/open. */
+    private fun rememberJitenStatus(identity: JitenWordIdentity, status: JitenResolvedStatus?) {
+        jitenStatuses[identity] = status
+        if (status == null || !status.snapshot.authoritative) {
+            jitenFailedStatuses.add(identity)
+        } else {
+            jitenFailedStatuses.remove(identity)
+        }
+    }
+
+    /** Forget failed reads when a lookup/open starts so each is retried. */
+    private fun retryFailedJitenStatuses() {
+        if (jitenFailedStatuses.isEmpty()) return
+        jitenFailedStatuses.forEach { jitenStatuses.remove(it) }
+        jitenFailedStatuses.clear()
     }
 
     /** Whether a rendered Jiten action's account/deck binding still names the
@@ -2158,7 +2181,7 @@ class DragLookupController(
                 }
                 if (jitenEpoch != epoch || !isJitenAccountCurrent(s)) return@launch
                 if (jitenVersionOf(identity) != version) return@launch
-                jitenStatuses[identity] = result.getOrNull()
+                rememberJitenStatus(identity, result.getOrNull())
                 republishIfJitenChanged()
             } catch (e: CancellationException) {
                 throw e
@@ -2167,7 +2190,7 @@ class DragLookupController(
                 val s = session
                 if (s != null && jitenEpoch == epoch && jitenVersionOf(identity) == version) {
                     if (isJitenAccountCurrent(s)) {
-                        jitenStatuses[identity] = null
+                        rememberJitenStatus(identity, null)
                         republishIfJitenChanged()
                     }
                 }
@@ -2205,7 +2228,7 @@ class DragLookupController(
         identity: JitenWordIdentity,
         epoch: Long,
     ): JitenResolvedStatus? {
-        jitenStatuses[identity]?.let { return it }
+        if (identity !in jitenFailedStatuses) jitenStatuses[identity]?.let { return it }
         jitenLoadJobs.remove(identity)?.cancel()
         bumpJitenIdentity(identity)
         val version = jitenVersionOf(identity)
@@ -2219,7 +2242,7 @@ class DragLookupController(
         }
         if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
         val status = result.getOrNull()
-        if (jitenVersionOf(identity) == version) jitenStatuses[identity] = status
+        if (jitenVersionOf(identity) == version) rememberJitenStatus(identity, status)
         return status
     }
 
@@ -2243,7 +2266,7 @@ class DragLookupController(
         }
         if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
         val status = result?.getOrNull()
-        if (jitenVersionOf(identity) == version) jitenStatuses[identity] = status
+        if (jitenVersionOf(identity) == version) rememberJitenStatus(identity, status)
         return status
     }
 
@@ -2254,7 +2277,7 @@ class DragLookupController(
     ) {
         jitenLoadJobs.remove(identity)?.cancel()
         bumpJitenIdentity(identity)
-        jitenStatuses[identity] = status
+        rememberJitenStatus(identity, status)
         val snapshot = status?.snapshot
         if (snapshot != null) {
             onJitenStateChanged?.invoke(
@@ -2361,7 +2384,7 @@ class DragLookupController(
                     }
                     if (jitenVersionOf(identity) != version) return@launch
                     val updated = refreshed?.getOrNull()
-                    jitenStatuses[identity] = updated
+                    rememberJitenStatus(identity, updated)
                     updated?.snapshot?.let { snapshot ->
                         onJitenStateChanged?.invoke(
                             identity.surface,

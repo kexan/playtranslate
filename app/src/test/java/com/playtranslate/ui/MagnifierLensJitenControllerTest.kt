@@ -408,7 +408,24 @@ class MagnifierLensJitenControllerTest {
     }
 
     @Test
-    fun `a fresh failed status lookup hides the add button and refuses the write`() {
+    fun `a failed initial status read retries on the next lookup`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(500, """{"error":"unavailable"}""")
+        startWordLookup()
+        awaitUntil("initial failed status cached") { jitenStatusesForTest().isNotEmpty() }
+        awaitControls(addable = false)
+
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        assertEquals(
+            2,
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+        )
+    }
+
+    @Test
+    fun `a fresh failed status lookup hides Add then retries on the next lookup`() {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         startWordLookup()
@@ -424,6 +441,16 @@ class MagnifierLensJitenControllerTest {
         }
         awaitControls(addable = false)
         assertEquals(0, transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") })
+
+        // The transient failure is not cached as loaded: reopening/looking up
+        // schedules the status read again and Add returns when Jiten recovers.
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        assertEquals(
+            3,
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+        )
     }
 
     @Test
@@ -453,6 +480,42 @@ class MagnifierLensJitenControllerTest {
         val add = transport.calls.single { it.url.endsWith("/srs/study-decks/9/words") }
         val body = add.body!!
         assertTrue(body, body.contains("\"sentence\":\"**食べる**\""))
+    }
+
+    @Test
+    fun `a deck switch during a gated Add preserves success and hides Add after refresh`() {
+        val addGate = CompletableDeferred<Unit>()
+        val addEntered = CompletableDeferred<Unit>()
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
+        transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", addGate) {
+            addEntered.complete(Unit)
+        }
+        transport.respond(200, lookupBody(5))
+        startWordLookup()
+        awaitControls(addable = true)
+
+        lens.tapRowForTest(jitenRow().id, addAction())
+        awaitUntil("add in flight") { addEntered.isCompleted }
+        val session = runBlocking { repo.session()!! }
+        assertTrue(runBlocking { repo.selectDeck(session, JitenStudyDeck(11, "Other", 2)) })
+        addGate.complete(Unit)
+
+        awaitUntil("save success toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_saved_word_with_sentence)
+        }
+        awaitControls(addable = false)
+        assertEquals(listOf("食べる" to listOf(JitenStatusKind.MASTERED)), stateChanges)
+        repeat(5) {
+            idle()
+            Thread.sleep(5)
+        }
+        assertEquals(
+            "a deck switch during a gated Add must not turn success into failure",
+            ctx.getString(R.string.jiten_saved_word_with_sentence),
+            ShadowToast.getTextOfLatestToast(),
+        )
     }
 
     @Test
