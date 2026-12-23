@@ -9,10 +9,13 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.viewModels
+import androidx.annotation.StringRes
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -43,6 +46,8 @@ class AppearanceSettingsActivity : SettingsSubPageActivity() {
 
     private val vm: AppearanceViewModel by viewModels()
 
+    private lateinit var highlightGameRow: View
+    private lateinit var highlightSourceRow: View
     private lateinit var highlightGameSwitch: MaterialSwitch
     private lateinit var highlightSourceSwitch: MaterialSwitch
     private val markerStyleTiles = linkedMapOf<WordMarkerStyle, View>()
@@ -86,40 +91,99 @@ class AppearanceSettingsActivity : SettingsSubPageActivity() {
     private fun configureHighlightRows() {
         val initial = vm.state.value
 
-        val gameRow = findViewById<View>(R.id.rowHighlightGameScreen)
-        gameRow.findViewById<TextView>(R.id.tvRowTitle).text =
-            getString(R.string.appearance_highlight_game_screen)
-        gameRow.findViewById<TextView>(R.id.tvRowSubtitle).apply {
-            text = getString(R.string.appearance_highlight_game_screen_summary)
-            visibility = View.VISIBLE
-        }
-        highlightGameSwitch = gameRow.findViewById(R.id.switchRowToggle)
-        highlightGameSwitch.isChecked = initial.jitenHighlightOverlay
-        highlightGameSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!updatingHighlightSwitches) vm.setJitenHighlightOverlay(checked)
-        }
-        gameRow.setOnClickListener { highlightGameSwitch.toggle() }
+        highlightGameRow = findViewById(R.id.rowHighlightGameScreen)
+        highlightGameSwitch = highlightGameRow.findViewById(R.id.switchRowToggle)
+        configureHighlightRow(
+            row = highlightGameRow,
+            switch = highlightGameSwitch,
+            titleRes = R.string.appearance_highlight_game_screen,
+            summaryRes = R.string.appearance_highlight_game_screen_summary,
+            initialChecked = initial.jitenHighlightOverlay,
+            onChanged = { vm.setJitenHighlightOverlay(it) },
+        )
 
-        val sourceRow = findViewById<View>(R.id.rowHighlightSourceText)
-        sourceRow.findViewById<TextView>(R.id.tvRowTitle).text =
-            getString(R.string.appearance_highlight_source_text)
-        sourceRow.findViewById<TextView>(R.id.tvRowSubtitle).apply {
-            text = getString(R.string.appearance_highlight_source_text_summary)
+        highlightSourceRow = findViewById(R.id.rowHighlightSourceText)
+        highlightSourceSwitch = highlightSourceRow.findViewById(R.id.switchRowToggle)
+        configureHighlightRow(
+            row = highlightSourceRow,
+            switch = highlightSourceSwitch,
+            titleRes = R.string.appearance_highlight_source_text,
+            summaryRes = R.string.appearance_highlight_source_text_summary,
+            initialChecked = initial.jitenHighlightSource,
+            onChanged = { vm.setJitenHighlightSource(it) },
+        )
+    }
+
+    /**
+     * The whole row is the one accessible control for this setting: it carries
+     * the label, click action and checkable/checked state, while the visual
+     * child switch is hidden from accessibility so TalkBack doesn't announce a
+     * second, duplicate toggle. D-pad focus and tap still target the row.
+     */
+    private fun configureHighlightRow(
+        row: View,
+        switch: MaterialSwitch,
+        @StringRes titleRes: Int,
+        @StringRes summaryRes: Int,
+        initialChecked: Boolean,
+        onChanged: (Boolean) -> Unit,
+    ) {
+        val title = getString(titleRes)
+        row.findViewById<TextView>(R.id.tvRowTitle).text = title
+        row.findViewById<TextView>(R.id.tvRowSubtitle).apply {
+            text = getString(summaryRes)
             visibility = View.VISIBLE
         }
-        highlightSourceSwitch = sourceRow.findViewById(R.id.switchRowToggle)
-        highlightSourceSwitch.isChecked = initial.jitenHighlightSource
-        highlightSourceSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!updatingHighlightSwitches) vm.setJitenHighlightSource(checked)
+        switch.isChecked = initialChecked
+        switch.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        row.accessibilityDelegate = CheckableSwitchRowDelegate(switch, title)
+        switch.setOnCheckedChangeListener { _, checked ->
+            if (!updatingHighlightSwitches) {
+                onChanged(checked)
+                notifyRowAccessibilityChanged(row)
+            }
         }
-        sourceRow.setOnClickListener { highlightSourceSwitch.toggle() }
+        row.setOnClickListener { switch.toggle() }
     }
 
     private fun renderHighlightSwitches(state: AppearanceUiState) {
+        val gameChanged = highlightGameSwitch.isChecked != state.jitenHighlightOverlay
+        val sourceChanged = highlightSourceSwitch.isChecked != state.jitenHighlightSource
         updatingHighlightSwitches = true
         highlightGameSwitch.isChecked = state.jitenHighlightOverlay
         highlightSourceSwitch.isChecked = state.jitenHighlightSource
         updatingHighlightSwitches = false
+        if (gameChanged) notifyRowAccessibilityChanged(highlightGameRow)
+        if (sourceChanged) notifyRowAccessibilityChanged(highlightSourceRow)
+    }
+
+    private fun notifyRowAccessibilityChanged(row: View) {
+        row.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED)
+    }
+
+    /** Presents a row + child switch as one labeled checkable control. */
+    private class CheckableSwitchRowDelegate(
+        private val switch: MaterialSwitch,
+        private val label: CharSequence,
+    ) : View.AccessibilityDelegate() {
+        override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(host, info)
+            info.isCheckable = true
+            info.isChecked = switch.isChecked
+            info.isEnabled = host.isEnabled && switch.isEnabled
+            info.isClickable = host.isClickable
+            info.contentDescription = label
+            if (host.isClickable) {
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)
+            }
+        }
+
+        @Suppress("DEPRECATION")
+        override fun onPopulateAccessibilityEvent(host: View, event: AccessibilityEvent) {
+            super.onPopulateAccessibilityEvent(host, event)
+            event.isChecked = switch.isChecked
+            event.contentDescription = label
+        }
     }
 
     private fun onThemeModeSelected(mode: ThemeMode) {

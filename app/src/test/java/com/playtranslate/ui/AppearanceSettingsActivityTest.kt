@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.core.app.ApplicationProvider
@@ -174,6 +175,65 @@ class AppearanceSettingsActivityTest {
         val reopened = open()
         assertTrue(clickableForLabel(reopened, ctx.getString(R.string.appearance_marker_underline)).isSelected)
         assertFalse(clickableForLabel(reopened, ctx.getString(R.string.appearance_marker_boxes)).isSelected)
+    }
+
+    @Test fun `highlight switch rows expose one labeled checkable control to accessibility`() {
+        val page = open()
+        data class RowSpec(val rowId: Int, val title: String)
+        val rows = listOf(
+            RowSpec(R.id.rowHighlightGameScreen, ctx.getString(R.string.appearance_highlight_game_screen)),
+            RowSpec(R.id.rowHighlightSourceText, ctx.getString(R.string.appearance_highlight_source_text)),
+        )
+
+        for (spec in rows) {
+            val row = page.findViewById<View>(spec.rowId)
+            val switch = row.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+            assertEquals(
+                "the visual switch is hidden so the row is the single control",
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO,
+                switch.importantForAccessibility,
+            )
+            val node = row.createAccessibilityNodeInfo()
+            assertEquals(spec.title, node.contentDescription.toString())
+            assertTrue(node.isCheckable)
+            assertTrue(node.isChecked)
+            assertTrue(node.isClickable)
+            assertTrue(node.isEnabled)
+            assertTrue(
+                "row exposes a click action",
+                node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) ||
+                    (node.actions and AccessibilityNodeInfo.ACTION_CLICK) != 0,
+            )
+        }
+
+        // Toggling via the row updates the node's checked state and enabled
+        // state follows the row/switch.
+        val gameRow = page.findViewById<View>(R.id.rowHighlightGameScreen)
+        val gameSwitch = gameRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        gameRow.performClick()
+        idle()
+        assertFalse(gameSwitch.isChecked)
+        val gameNode = gameRow.createAccessibilityNodeInfo()
+        assertTrue(gameNode.isCheckable)
+        assertFalse(gameNode.isChecked)
+        assertTrue(gameNode.isClickable)
+
+        gameSwitch.isEnabled = false
+        assertFalse(gameRow.createAccessibilityNodeInfo().isEnabled)
+        gameSwitch.isEnabled = true
+        assertTrue(gameRow.createAccessibilityNodeInfo().isEnabled)
+
+        val sourceRow = page.findViewById<View>(R.id.rowHighlightSourceText)
+        val sourceSwitch = sourceRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        sourceRow.performClick()
+        idle()
+        assertFalse(sourceSwitch.isChecked)
+        assertFalse(sourceRow.createAccessibilityNodeInfo().isChecked)
+
+        gameRow.performClick()
+        idle()
+        assertTrue(gameRow.createAccessibilityNodeInfo().isChecked)
+        assertTrue(gameSwitch.isChecked)
     }
 
     @Test fun `theme and accent pickers still render and are untouched by highlight changes`() {
