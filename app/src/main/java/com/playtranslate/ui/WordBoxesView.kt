@@ -17,15 +17,15 @@ import kotlin.math.ceil
 import kotlin.math.min
 
 /**
- * The word boxes of a capture's Definitions presentation: every word
- * underlined in the accent (a rounded stroke near its box's bottom edge, or
- * its right edge on an upright vertical column), while the boxes themselves
- * stay invisible hit targets; the game dimmed around the highlighted box
- * with a hole its shape (the spotlight), and an accent glow along that
- * word's underline over the scrim, a tight bright core and a wider haze; no
- * fill. While a word's card is up the other words' underlines are hidden
- * ([setOutlined]). [WordLookupSession] decides what is in the boxes, which
- * is highlighted and which are outlined. Three plain children,
+ * The word boxes of a capture's Definitions presentation: every styled word
+ * underlined in its highlight color (a rounded stroke near its box's bottom
+ * edge, or its right edge on an upright vertical column) while the boxes
+ * themselves stay invisible hit targets; the game dimmed around the
+ * highlighted box with a hole its shape (the spotlight), and an accent glow
+ * along that word's underline over the scrim, a tight bright core and a
+ * wider haze; no fill. While a word's card is up the other words' underlines
+ * are hidden ([setOutlined]). [WordLookupSession] decides what is in the
+ * boxes, which is highlighted and which are outlined. Three plain children,
  * hosted by the capture layer;
  * coordinates are the host's, which sits at the display origin. The scrim
  * ([spotlight]) is the lowest child; a host with a panel of its own moves it
@@ -42,7 +42,8 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
 
     private var boxes: List<TapLookupGeometry.WordBox> = emptyList()
 
-    /** Per-box underline colors by index; boxes without one use [accent]. */
+    /** Per-box underline colors by index; only boxes with a color draw an
+     *  underline. */
     private var highlights: Map<Int, Int> = emptyMap()
 
     /** The box the spotlight leaves undimmed and the glow is around, or
@@ -169,19 +170,18 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
 
     /** The words' underlines, over the spotlight and its glow. */
     private val boxesView = object : View(context) {
-        private val stroke = strokePaint(accent, dp(UNDERLINE_STROKE_DP))
         private val highlightStrokes = HashMap<Int, Paint>()
 
         override fun onDraw(canvas: Canvas) {
             val only = outlined
-            for (i in boxes.indices) {
+            for ((i, color) in highlights) {
+                val box = boxes.getOrNull(i) ?: continue
                 if (only != null && i !in only) continue
-                val color = highlights[i]
-                val paint = if (color == null) stroke else highlightStrokes.getOrPut(color) {
-                    strokePaint(color, stroke.strokeWidth)
+                val paint = highlightStrokes.getOrPut(color) {
+                    strokePaint(color, dp(UNDERLINE_STROKE_DP))
                 }
                 drawWordUnderline(
-                    canvas, boxes[i], paint,
+                    canvas, box, paint,
                     dp(UNDERLINE_OFFSET_DP), dp(UNDERLINE_END_INSET_DP),
                 )
             }
@@ -210,8 +210,8 @@ internal class WordBoxesView(context: Context) : FrameLayout(context) {
         showHighlight()
     }
 
-    /** Underline the word at each index with [colors]'s color; boxes without
-     *  one use the default accent. Null clears every box's highlight. */
+    /** Underline only the boxes in [colors], each with its own color; boxes
+     *  without one draw nothing. Null clears every box's highlight. */
     fun setHighlights(colors: Map<Int, Int>?) {
         val next = colors.orEmpty()
         if (highlights == next) return

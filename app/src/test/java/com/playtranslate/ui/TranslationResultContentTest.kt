@@ -6,6 +6,7 @@ import android.graphics.Point
 import android.os.Bundle
 import android.os.Looper
 import android.text.Spanned
+import android.text.style.ForegroundColorSpan
 import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View
@@ -1578,7 +1579,7 @@ class TranslationResultContentTest {
     private fun openJitenPage(entries: Map<String, DictionaryEntry> = jitenEntries()): JitenPage {
         val prefs = Prefs(activity, TestSecretCodec())
         assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
-        prefs.jitenShowStatus = true
+        prefs.jitenHighlightSource = true
         val dir = Files.createTempDirectory("content-jiten").toFile()
         val transport = RecordingTransport()
         val repo = JitenRepository(prefs, JitenClient(transport), JitenCache(File(dir, "cache.json")))
@@ -1601,7 +1602,7 @@ class TranslationResultContentTest {
     // ── Jiten source-text highlighting ──────────────────────────────────
 
     @Test
-    fun `Jiten status colors follow source tap spans and clear when spans clear or status display turns off`() {
+    fun `Jiten status colors follow source tap spans and clear when spans clear or source toggle turns off`() {
         val page = openJitenPage()
         try {
             val text = "猫が食べる。"
@@ -1642,9 +1643,18 @@ class TranslationResultContentTest {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
             }
 
-            // Status display off recomputes/clears the current highlights.
-            page.prefs.jitenShowStatus = false
-            waitUntil("status display off clears Jiten colors") {
+            // The overlay toggle is independent and leaves source colors alone.
+            page.prefs.jitenHighlightOverlay = false
+            repeat(10) {
+                idle()
+                Thread.sleep(5)
+            }
+            assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
+            assertEquals(JITEN_COLOR_DUE, jitenColorAt(2))
+
+            // Source highlight toggle off recomputes/clears current highlights.
+            page.prefs.jitenHighlightSource = false
+            waitUntil("source highlight toggle off clears Jiten colors") {
                 jitenColorAt(0) == null && jitenColorAt(2) == null
             }
         } finally {
@@ -1653,13 +1663,13 @@ class TranslationResultContentTest {
     }
 
     @Test
-    fun `Jiten colors use the accent baseline for neutral words and clear when status display turns off`() {
+    fun `neutral mastered span stays plain text and chips flag does not gate source colors`() {
         val page = openJitenPage()
         try {
             val text = "猫が食べる。"
             content.render(ResultState.Ready(result(text, "The cat eats.")))
             idle()
-            val accent = activity.themeColor(R.attr.ptAccent)
+            page.prefs.jitenShowStatus = false
             val analyzed = jitenAnalyzed(
                 text,
                 TokenSpan("猫", "猫", "ねこ"),
@@ -1675,16 +1685,21 @@ class TranslationResultContentTest {
             page.transport.respond(200, jitenStatesBody(listOf(0), listOf(5)))
             content.renderWordLookups(analyzed)
 
-            waitUntil("Jiten colors paint the accent baseline and state override") {
-                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == accent
+            waitUntil("Jiten color paints only the styled new span") {
+                jitenColorAt(0) == JITEN_COLOR_NEW
             }
             assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
-            assertEquals("neutral mastered word gets the accent baseline", accent, jitenColorAt(2))
+            assertNull("neutral mastered word has no Jiten color", jitenColorAt(2))
+            val spanned = content.binder.tvOriginal.text as Spanned
+            assertTrue(
+                "neutral mastered word has no foreground color span",
+                spanned.getSpans(2, 3, ForegroundColorSpan::class.java).isEmpty(),
+            )
             assertNull("non-tappable text stays uncolored", jitenColorAt(1))
 
-            page.prefs.jitenShowStatus = false
-            waitUntil("status display off clears the accent baseline and overrides") {
-                jitenColorAt(0) == null && jitenColorAt(2) == null
+            page.prefs.jitenHighlightSource = false
+            waitUntil("source toggle clears state colors") {
+                jitenColorAt(0) == null
             }
         } finally {
             page.dispose()
@@ -1938,6 +1953,53 @@ class TranslationResultContentTest {
     }
 
     @Test
+    fun `a review to neutral clears only that identity's source ranges`() {
+        val page = openJitenPage()
+        try {
+            val text = "猫が食べる。"
+            content.render(ResultState.Ready(result(text, "The cat eats.")))
+            idle()
+            val analyzed = jitenAnalyzed(
+                text,
+                TokenSpan("猫", "猫", "ねこ"),
+                TokenSpan("食べる", "食べる", "たべる"),
+            )
+            page.transport.respond(
+                200,
+                resolvedJitenBody(
+                    resolvedJitenRow(10, "猫", "ねこ"),
+                    resolvedJitenRow(3, "食べる", "たべる"),
+                ),
+            )
+            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(0)))
+            content.renderWordLookups(analyzed)
+            waitUntil("precondition: both source spans are colored New") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_NEW
+            }
+
+            // The bottom lens status load for 食べる (resolve is cached).
+            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            content.sourceLens.onTapAtOffset(2)
+            waitUntil("precondition: the bottom lens shows Add for 食べる") {
+                content.sourceLens.isShowing &&
+                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
+            }
+            // The review read-back says mastered: a neutral state with no highlight.
+            page.transport.respond(200, "{}")
+            page.transport.respond(200, jitenStatesBody(listOf(5)))
+            val lens = requireNotNull(sourceLensShowing())
+            val row = sourceLensWordRows().first { it.data.word == "食べる" }
+            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+            waitUntil("the reviewed identity's highlight clears") {
+                jitenColorAt(2) == null
+            }
+            assertEquals("the other identity keeps its color", JITEN_COLOR_NEW, jitenColorAt(0))
+        } finally {
+            page.dispose()
+        }
+    }
+
+    @Test
     fun `a primary review with a differing token reading uses the row identity and recolors only its range`() {
         val page = openJitenPage()
         try {
@@ -2070,7 +2132,7 @@ class TranslationResultContentTest {
             waitUntil("precondition: source identity classification is held") {
                 classificationEntered.isCompleted
             }
-            page.prefs.jitenShowStatus = false
+            page.prefs.jitenHighlightSource = false
             classificationGate.complete(Unit)
             repeat(20) {
                 idle()
@@ -2154,7 +2216,7 @@ class TranslationResultContentTest {
                 waitUntil("precondition: classification finished and the final check is held") {
                     rangesLoaded()
                 }
-                page.prefs.jitenShowStatus = false
+                page.prefs.jitenHighlightSource = false
                 waitUntil("precondition: toggle-off advanced the highlight generation") {
                     generation() != generationBeforeFinalCheck
                 }

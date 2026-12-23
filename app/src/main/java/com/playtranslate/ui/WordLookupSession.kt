@@ -77,13 +77,13 @@ internal class WordLookupSession(
      *  Null, for a host with no pill the shoulder buttons drive, leaves
      *  those keys unhandled on the card. */
     onShoulderKey: ((toRight: Boolean) -> Unit)? = null,
-    /** Loads the Jiten outline colors of the boxed tokens, keyed by
+    /** Loads the Jiten highlight colors of the boxed tokens, keyed by
      *  `(lineIndex, tokenIndex)`. Runs off the boxes' critical path, after
-     *  they land; absence or failure leaves the default accent outline. */
+     *  they land; absence or failure leaves words unhighlighted. */
     private val jitenHighlights:
         (suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult)? = null,
     /** Changes that invalidate shown Jiten highlights (account rotation or
-     *  disconnect, the status display/API key preference changing). */
+     *  disconnect, the surface highlight toggle/API key preference changing). */
     private val jitenChanges: Flow<Unit>? = null,
     /** True while a Jiten state update from the producing account session may
      *  paint colors, or which kind of rejection it is (eligibility vs stale
@@ -308,7 +308,7 @@ internal class WordLookupSession(
 
     /** Stroke each box with the cached Jiten color of its token; boxes
      *  without one, or whose word no longer matches the color's surface,
-     *  keep the default accent outline. */
+     *  draw no underline. */
     private fun applyHighlights() {
         val colors = boxes.mapIndexedNotNull { idx, b ->
             val key = b.lineIndex to b.tokenIndex
@@ -409,7 +409,7 @@ internal class WordLookupSession(
     }
 
     /** Clear every Jiten highlight and invalidate a batch in flight (account
-     *  rotation/disconnect or the status display being switched off). */
+     *  rotation/disconnect or the highlight toggle being switched off). */
     private fun clearJitenHighlights() {
         if (closed) return
         highlightEpoch++

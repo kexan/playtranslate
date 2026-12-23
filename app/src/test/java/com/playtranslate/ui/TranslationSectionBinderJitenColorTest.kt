@@ -26,7 +26,6 @@ import com.playtranslate.language.SourceLanguageProfiles
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.TextSegments
-import com.playtranslate.themeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -228,15 +227,12 @@ class TranslationSectionBinderJitenColorTest {
     }
 
     @Test
-    fun `binder paints the accent baseline for every span with state overrides and clears all`() {
+    fun `binder paints only supplied state colors and clears all`() {
         prefs.showFuriganaInline = false
         binder.bindSource(TextSegments.ofText(TEXT))
-        val accent = activity.themeColor(R.attr.ptAccent)
         val colors = mapOf(
-            0..0 to accent,
-            1..1 to accent,
-            2..4 to JITEN_COLOR_NEW,
-            5..5 to accent,
+            0..0 to JITEN_COLOR_NEW,
+            2..4 to JITEN_COLOR_LEARNING,
         )
         binder.setJitenHighlights(colors)
         assertColors(binder.tvOriginal.text as Spanned, colors)
@@ -244,8 +240,29 @@ class TranslationSectionBinderJitenColorTest {
         binder.setJitenHighlights(emptyMap())
         val text = binder.tvOriginal.text as Spanned
         assertTrue(
-            "clearing removes both the accent base and overrides",
+            "clearing removes every state color",
             text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty(),
+        )
+    }
+
+    @Test
+    fun `updating a range with a null color removes only that range's color`() {
+        prefs.showFuriganaInline = false
+        binder.bindSource(TextSegments.ofText(TEXT))
+        binder.setJitenHighlights(
+            mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_DUE),
+        )
+
+        binder.updateJitenHighlights(listOf(2..4), null)
+        assertColors(
+            binder.tvOriginal.text as Spanned,
+            mapOf(0..0 to JITEN_COLOR_NEW),
+        )
+
+        binder.updateJitenHighlights(listOf(2..4), JITEN_COLOR_LEARNING)
+        assertColors(
+            binder.tvOriginal.text as Spanned,
+            mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_LEARNING),
         )
     }
 

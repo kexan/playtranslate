@@ -25,18 +25,17 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 
-/** JitenReader's default outline palette: purple new, amber learning, red
- *  due, and a dimmed muted outline for blacklisted/suspended words. Other
- *  states keep the definitions view's default accent outline. */
+/** JitenReader's default palette: purple new, amber learning, red due, and
+ *  a dimmed neutral for blacklisted/suspended words. Everything else
+ *  (mature, mastered, redundant, tracked, unknown) has no style. */
 internal const val JITEN_COLOR_NEW: Int = 0xFFA566EF.toInt()
 internal const val JITEN_COLOR_LEARNING: Int = 0xFFD08700.toInt()
 internal const val JITEN_COLOR_DUE: Int = 0xFFFF4500.toInt()
-internal const val JITEN_COLOR_MUTED: Int = 0x809AA1A8.toInt()
+internal const val JITEN_COLOR_MUTED: Int = 0x80808080.toInt()
 
-/** The outline color for a word's Jiten [kinds], or null for the default
- *  accent outline. Combined states follow the same priority JitenReader
- *  gives them: dimmed blacklisted/suspended, then due, then new, then
- *  learning. */
+/** The highlight color for a word's Jiten [kinds], or null when it has no
+ *  style. Combined states follow the same priority JitenReader gives them:
+ *  dimmed blacklisted/suspended, then due, then new, then learning. */
 internal fun jitenBoxHighlightColor(kinds: List<JitenStatusKind>): Int? = when {
     JitenStatusKind.BLACKLISTED in kinds || JitenStatusKind.SUSPENDED in kinds ->
         JITEN_COLOR_MUTED
@@ -48,6 +47,13 @@ internal fun jitenBoxHighlightColor(kinds: List<JitenStatusKind>): Int? = when {
 
 internal fun jitenBoxHighlightColor(states: List<Int>?, tracked: Boolean): Int? =
     jitenBoxHighlightColor(jitenStatusKinds(states, tracked))
+
+/** Which surface's highlight toggle and marker the highlighter serves: the
+ *  game-screen Definitions overlay, or the in-app source text. */
+internal enum class JitenHighlightSurface {
+    OVERLAY,
+    SOURCE,
+}
 
 /** Outcome of validating a per-word highlight update: allowed to paint,
  *  confirmed ineligible display (clear), stale producing account session,
@@ -113,14 +119,15 @@ internal class JitenSpanHighlightResult(
  * states JitenReader paints. The local dictionary gives each token its
  * identity (the same identity the word detail and drag lens use), and the
  * repository resolves and reads the states in batches. Non-JA captures, an
- * unconfigured key, the display toggle, non-authoritative/failed state
- * reads, and every failure degrade to no highlights; cancellation still
- * propagates.
+ * unconfigured key, the surface highlight toggle being off,
+ * non-authoritative/failed state reads, and every failure degrade to no
+ * highlights; cancellation still propagates.
  */
 internal class JitenOverlayHighlighter(
     context: Context,
     private val prefs: Prefs = Prefs(context),
     private val repository: JitenRepository? = null,
+    private val surface: JitenHighlightSurface = JitenHighlightSurface.OVERLAY,
 ) {
     private val appContext: Context = context.applicationContext ?: context
 
@@ -129,7 +136,11 @@ internal class JitenOverlayHighlighter(
     private suspend fun eligibility(sourceLangId: SourceLangId): Eligibility {
         if (sourceLangId != SourceLangId.JA) return Eligibility.INELIGIBLE
         return try {
-            if (prefs.jitenApiKey.isNotBlank() && prefs.jitenShowStatus) {
+            val enabled = when (surface) {
+                JitenHighlightSurface.OVERLAY -> prefs.jitenHighlightOverlay
+                JitenHighlightSurface.SOURCE -> prefs.jitenHighlightSource
+            }
+            if (prefs.jitenApiKey.isNotBlank() && enabled) {
                 Eligibility.ELIGIBLE
             } else {
                 Eligibility.INELIGIBLE
@@ -141,7 +152,7 @@ internal class JitenOverlayHighlighter(
         }
     }
 
-    /** JA, a configured key and the status display toggle are all on. */
+    /** JA, a configured key and this surface's highlight toggle are all on. */
     suspend fun isEligible(sourceLangId: SourceLangId): Boolean =
         eligibility(sourceLangId) == Eligibility.ELIGIBLE
 
@@ -175,12 +186,19 @@ internal class JitenOverlayHighlighter(
     }
 
     /** Emits when highlights may need clearing: a Jiten account change and
-     *  the status display/API key preference changing. The initial flow
-     *  states are dropped as a seed, not a change. */
-    fun changes(sourceLangId: SourceLangId): Flow<Unit> {
+     *  the given surface's highlight toggle/API key preference changing. The
+     *  initial flow states are dropped as a seed, not a change. */
+    fun changes(
+        sourceLangId: SourceLangId,
+        surface: JitenHighlightSurface = this.surface,
+    ): Flow<Unit> {
         if (sourceLangId != SourceLangId.JA) return emptyFlow()
+        val toggleKey = when (surface) {
+            JitenHighlightSurface.OVERLAY -> Prefs.KEY_JITEN_HIGHLIGHT_OVERLAY
+            JitenHighlightSurface.SOURCE -> Prefs.KEY_JITEN_HIGHLIGHT_SOURCE
+        }
         return merge(
-            prefs.observe(Prefs.KEY_JITEN_SHOW_STATUS, Prefs.KEY_JITEN_API_KEY).drop(1),
+            prefs.observe(toggleKey, Prefs.KEY_JITEN_API_KEY).drop(1),
             flow {
                 val configured = try {
                     prefs.jitenApiKey.isNotBlank()
@@ -266,8 +284,8 @@ internal class JitenOverlayHighlighter(
         for ((identity, slots) in slotsByIdentity) {
             val snapshot = resolved[identity]?.snapshot ?: continue
             // A state read that failed (or was superseded) leaves a
-            // non-authoritative cached snapshot; keep the default outline
-            // rather than paint a possibly stale cached color.
+            // non-authoritative cached snapshot; leave the word
+            // unhighlighted rather than paint a possibly stale cached color.
             if (!snapshot.authoritative) continue
             val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
             for (slot in slots) colors[slot] = color
@@ -284,21 +302,19 @@ internal class JitenOverlayHighlighter(
      * the tap span's lookup form and resolved span reading (the same identity
      * [SourceWordLookup.resolveAt] gives the lens row), batches the repository
      * reads, and returns colors keyed by the span's char range in the
-     * displayed text. When [defaultColor] is given (the theme's accent,
-     * matching the boxes' default outline) every tappable span starts at it:
-     * authoritative state colors override it, and neutral states, missing
-     * identities and failed state reads keep it while eligibility holds. With
-     * no [defaultColor], neutral states are omitted as before. Every guard
-     * and failure matches [highlights]; cancellation propagates.
+     * displayed text. Only styled states get a color; neutral/unstyled spans
+     * paint nothing. An authoritative classification still returns
+     * [JitenSpanHighlightResult.rangesByIdentity] with an empty color map so
+     * per-word updates know their ranges. Every guard and failure matches
+     * [highlights]; cancellation propagates.
      */
     suspend fun highlightsForSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
-        defaultColor: Int? = null,
     ): JitenSpanHighlightResult {
         return try {
             if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
-            withContext(Dispatchers.IO) { loadSpans(sourceLangId, spans, defaultColor) }
+            withContext(Dispatchers.IO) { loadSpans(sourceLangId, spans) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -378,60 +394,32 @@ internal class JitenOverlayHighlighter(
     private suspend fun loadSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
-        defaultColor: Int?,
     ): JitenSpanHighlightResult {
         if (spans.isEmpty()) return JitenSpanHighlightResult.EMPTY
         val classified = classifySpans(sourceLangId, spans)
         if (classified.claimedRanges.isEmpty()) return JitenSpanHighlightResult.EMPTY
         val rangesByIdentity = classified.rangesByIdentity
+        if (rangesByIdentity.isEmpty()) return JitenSpanHighlightResult.EMPTY
         val colors = LinkedHashMap<IntRange, Int>()
-        if (defaultColor != null) {
-            for (range in classified.claimedRanges) colors[range] = defaultColor
-        }
 
         val repo = repository ?: JitenRepository.get(appContext)
-        if (rangesByIdentity.isEmpty()) {
-            if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
-            if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
-            val session = try {
-                repo.session()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Throwable) {
-                null
-            }
-            val generation = repo.currentAccountGeneration()
-            return JitenSpanHighlightResult(colors, rangesByIdentity) {
-                isEligible(sourceLangId) &&
-                    if (session != null) repo.isAccountCurrent(session)
-                    else repo.currentAccountGeneration() == generation
-            }
-        }
-
-        val session = repo.session()
-        if (session == null) {
-            if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
-            if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
-            val generation = repo.currentAccountGeneration()
-            return JitenSpanHighlightResult(colors, rangesByIdentity) {
-                isEligible(sourceLangId) && repo.currentAccountGeneration() == generation
-            }
-        }
+        val session = repo.session() ?: return JitenSpanHighlightResult.EMPTY
         if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
         val resolved = repo.resolveStatuses(session, rangesByIdentity.keys.toList()).getOrNull()
+            ?: return JitenSpanHighlightResult.EMPTY
         if (!isEligible(sourceLangId) || !repo.isAccountCurrent(session)) {
             return JitenSpanHighlightResult.EMPTY
         }
 
-        if (resolved != null) {
-            for ((identity, ranges) in rangesByIdentity) {
-                val snapshot = resolved[identity]?.snapshot ?: continue
-                if (!snapshot.authoritative) continue
-                val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
-                for (range in ranges) colors[range] = color
-            }
+        var authoritative = false
+        for ((identity, ranges) in rangesByIdentity) {
+            val snapshot = resolved[identity]?.snapshot ?: continue
+            if (!snapshot.authoritative) continue
+            authoritative = true
+            val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
+            for (range in ranges) colors[range] = color
         }
-        if (colors.isEmpty()) return JitenSpanHighlightResult.EMPTY
+        if (!authoritative) return JitenSpanHighlightResult.EMPTY
         return JitenSpanHighlightResult(colors, rangesByIdentity) {
             isEligible(sourceLangId) && repo.isAccountCurrent(session)
         }

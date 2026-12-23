@@ -1175,7 +1175,7 @@ class WordLookupSessionTest {
             )
             s.updateJitenHighlight("hello", listOf(JitenStatusKind.MASTERED))
             assertEquals(
-                "a default-accent state removes that word's highlight",
+                "a neutral state removes that word's highlight",
                 mapOf(1 to JITEN_COLOR_DUE),
                 v.field<Map<Int, Int>>("highlights"),
             )
@@ -1238,7 +1238,7 @@ class WordLookupSessionTest {
         }
     }
 
-    @Test fun `a failed Jiten highlight loader leaves the boxes and default outlines up`() {
+    @Test fun `a failed Jiten highlight loader leaves the boxes unhighlighted`() {
         var called = false
         val (s, v) = highlightSession { _, _ ->
             called = true

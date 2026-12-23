@@ -30,7 +30,6 @@ import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.model.OcrProvenance
 import com.playtranslate.model.TranslationResult
 import com.playtranslate.overlay.OverlayHost
-import com.playtranslate.themeColor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -266,7 +265,9 @@ class TranslationResultContent(
 
     /** The source text's Jiten status highlighting: the latest tap spans,
      *  the in-flight color load and its generation. */
-    private val jitenHighlighter = JitenOverlayHighlighter(ctx, prefs, jitenRepository)
+    private val jitenHighlighter = JitenOverlayHighlighter(
+        ctx, prefs, jitenRepository, JitenHighlightSurface.SOURCE,
+    )
     private var currentSourceSpans: List<SourceWordLookup.TapSpan> = emptyList()
     private var jitenHighlightsJob: Job? = null
     private var jitenHighlightGeneration = 0
@@ -279,7 +280,9 @@ class TranslationResultContent(
     /** Monotonic per-word update sequence and the ranges painted by those
      *  updates, so an older in-flight batch cannot overwrite them. */
     private var jitenUpdateSeq = 0L
-    private val jitenRangeOverrides = HashMap<IntRange, Pair<Long, Int>>()
+    /** Per-range immediate updates (review/add), including a null color
+     *  that removes that identity's range highlight. */
+    private val jitenRangeOverrides = HashMap<IntRange, Pair<Long, Int?>>()
 
     /** The note a card of the sentence on show starts with
      *  ([sentenceCardNote]): the Ask section's answer, when one stands
@@ -360,7 +363,7 @@ class TranslationResultContent(
         )
         binder.onSourceTextChanged = { invalidateJitenSourceHighlights() }
         jitenChangesJob = host.scope.launch {
-            jitenHighlighter.changes(prefs.sourceLangId).collect {
+            jitenHighlighter.changes(prefs.sourceLangId, JitenHighlightSurface.SOURCE).collect {
                 if (host.isAlive) requestJitenSourceHighlights()
             }
         }
@@ -730,7 +733,7 @@ class TranslationResultContent(
                     if (!stillCurrent() || finalGeneration != jitenHighlightGeneration) return@launch
                     when (finalCheck) {
                         JitenUpdateCheck.ALLOWED -> {
-                            val color = jitenBoxHighlightColor(kinds) ?: ctx.themeColor(R.attr.ptAccent)
+                            val color = jitenBoxHighlightColor(kinds)
                             val version = ++jitenUpdateSeq
                             for (range in ranges) jitenRangeOverrides[range] = version to color
                             binder.updateJitenHighlights(ranges, color)
@@ -795,7 +798,6 @@ class TranslationResultContent(
             val result = jitenHighlighter.highlightsForSpans(
                 prefs.sourceLangId,
                 spans,
-                defaultColor = ctx.themeColor(R.attr.ptAccent),
             )
             if (!host.isAlive || generation != jitenHighlightGeneration ||
                 spans !== currentSourceSpans || binder.displayedSourceText() != sourceText
@@ -807,7 +809,10 @@ class TranslationResultContent(
                 sourceRangesLoaded = true
                 val colors = result.colors.toMutableMap()
                 for ((range, override) in jitenRangeOverrides) {
-                    if (override.first > requestSeq) colors[range] = override.second
+                    if (override.first > requestSeq) {
+                        val color = override.second
+                        if (color == null) colors.remove(range) else colors[range] = color
+                    }
                 }
                 binder.setJitenHighlights(colors)
             } else {

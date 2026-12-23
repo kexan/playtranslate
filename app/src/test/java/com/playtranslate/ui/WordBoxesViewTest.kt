@@ -69,8 +69,14 @@ class WordBoxesViewTest {
         assertEquals(1.5f, WordBoxesView.UNDERLINE_END_INSET_DP)
     }
 
-    @Test fun `every word is underlined until some are named, then only those, and every word again for none`() {
+    @Test fun `only highlighted boxes draw underlines, and setOutlined restricts them`() {
+        val red = Color.RED
+        val blue = Color.BLUE
         view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        assertEquals("no highlight color means no underline", 0, underlineAlpha(100))
+        assertEquals("no highlight color means no underline", 0, underlineAlpha(400))
+
+        view.setHighlights(mapOf(0 to red, 1 to blue))
         assertTrue(underlineAlpha(100) > 0)
         assertTrue(underlineAlpha(400) > 0)
 
@@ -86,6 +92,7 @@ class WordBoxesViewTest {
 
     @Test fun `a word is underlined at its bottom edge, not boxed around its frame`() {
         view.setBoxes(listOf(word(100f, "hello")))
+        view.setHighlights(mapOf(0 to Color.RED))
         val bmp = render()
         val y = horizontalUnderlineY(160f)
         assertTrue("the underline is drawn", Color.alpha(bmp.getPixel(150, y)) > 0)
@@ -96,6 +103,7 @@ class WordBoxesViewTest {
 
     @Test fun `a highlight on an underlined word leaves the hidden underlines hidden`() {
         view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+        view.setHighlights(mapOf(0 to Color.RED, 1 to Color.BLUE))
         view.setOutlined(setOf(1))
 
         view.setHighlight(1)
@@ -111,7 +119,6 @@ class WordBoxesViewTest {
         val red = Color.rgb(250, 10, 20)
         val blue = Color.rgb(10, 20, 250)
         view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        val defaultPixel = underlinePixel(100).let { Color.rgb(Color.red(it), Color.green(it), Color.blue(it)) }
         view.setHighlights(mapOf(0 to red, 1 to blue))
 
         val first = underlinePixel(100)
@@ -126,18 +133,14 @@ class WordBoxesViewTest {
 
         view.setOutlined(null)
         view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        val cleared = underlinePixel(100)
-        assertEquals(
-            "setBoxes resets highlights to the default accent",
-            defaultPixel,
-            Color.rgb(Color.red(cleared), Color.green(cleared), Color.blue(cleared)),
-        )
+        assertEquals("setBoxes clears highlights to no underline", 0, underlineAlpha(100))
     }
 
     @Test fun `a narrow or short token still draws an underline`() {
         view.setBoxes(listOf(
             TapLookupGeometry.WordBox(0, 0, 0, "i", RectF(300f, 100f, 306f, 106f)),
         ))
+        view.setHighlights(mapOf(0 to Color.RED))
         val bmp = render()
         val x = 303
         val y = horizontalUnderlineY(106f)
@@ -150,6 +153,7 @@ class WordBoxesViewTest {
                 0, 0, 0, "縦", RectF(100f, 100f, 150f, 200f), vertical = true,
             ),
         ))
+        view.setHighlights(mapOf(0 to Color.RED))
         val bmp = render()
         val x = verticalUnderlineX(150f)
         assertTrue("vertical underline is drawn at the right edge", Color.alpha(bmp.getPixel(x, 150)) > 0)
@@ -164,6 +168,7 @@ class WordBoxesViewTest {
             angleDeg = 20f, pivotX = 150f, pivotY = 130f,
         )
         view.setBoxes(listOf(box))
+        view.setHighlights(mapOf(0 to Color.RED))
         val bmp = render()
         val rad = Math.toRadians(20.0)
         val c = cos(rad).toFloat()
