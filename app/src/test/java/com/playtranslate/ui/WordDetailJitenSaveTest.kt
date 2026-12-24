@@ -20,8 +20,11 @@ import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenKey
 import com.playtranslate.jiten.JitenRepository
+import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenStudyDeck
+import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
+import com.playtranslate.jiten.saveWordToJiten
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngine
@@ -37,9 +40,11 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -1461,6 +1466,51 @@ class WordDetailJitenSaveTest {
         awaitUntil("absence callback restores pill") {
             jitenPill.isVisible && jitenPill.isEnabled
         }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `overlapping lens save waits for detail save and does not double post`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
+        val studyGate = CompletableDeferred<Unit>()
+        val studyEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(200, activeDeckBody(), studyGate) {
+            studyEntered.complete(Unit)
+        }
+        jitenPill.performClick()
+        awaitUntil("detail save holds study-decks") { studyEntered.isCompleted }
+        val callsWhileHeld = transport.calls.size
+        val session = runBlocking { repo.session()!! }
+        val lensIdentity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
+        val lensJob = scope.async(Dispatchers.Default) {
+            saveWordToJiten(repo, session, lensIdentity, "猫が食べる。")
+        }
+        repeat(20) {
+            Thread.sleep(5)
+            idle()
+        }
+        assertEquals("lens save waits behind detail save", callsWhileHeld, transport.calls.size)
+        assertFalse(lensJob.isCompleted)
+
+        transport.respond(200, ADDED)
+        transport.respond(200, """[{"wordId":3,"readingIndex":0}]""")
+        studyGate.complete(Unit)
+        awaitUntil("detail save success toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_saved_word)
+        }
+        val lensOutcome = runBlocking { withTimeout(5_000) { lensJob.await() } }
+        assertEquals(JitenSaveOutcome.AlreadyInDeck, lensOutcome)
+        assertEquals(
+            1,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertEquals(app.getString(R.string.jiten_saved_word), ShadowToast.getTextOfLatestToast())
         assertTrue(failures.toString(), failures.isEmpty())
     }
 

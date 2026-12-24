@@ -388,6 +388,44 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `invalidateDeckIfCurrent only clears the matching current deck`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "Mining", 2)))
+        val session7 = repo.session()!!
+        val rev7 = repo.currentDeckRevision()
+
+        assertFalse(repo.invalidateDeckIfCurrent(session7, 8))
+        assertTrue(prefs.jitenDeckIsActive)
+        assertEquals(rev7, repo.currentDeckRevision())
+
+        assertTrue(repo.selectDeck(session7, JitenStudyDeck(8, "Other", 2)))
+        val session8 = repo.session()!!
+        val rev8 = repo.currentDeckRevision()
+        assertFalse(repo.invalidateDeckIfCurrent(session7, 7))
+        assertTrue(prefs.jitenDeckIsActive)
+        assertEquals(8, prefs.jitenDeckId)
+        assertEquals(rev8, repo.currentDeckRevision())
+
+        assertTrue(repo.invalidateDeckIfCurrent(session8, 8))
+        assertFalse(prefs.jitenDeckIsActive)
+        assertTrue(repo.currentDeckRevision() > rev8)
+        assertFalse(repo.isDeckCurrent(session8))
+        assertEquals(repo.currentDeckRevision(), repo.deckChanges.value)
+
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_B").getOrThrow()
+        val sessionB = repo.session()!!
+        assertTrue(repo.selectDeck(sessionB, JitenStudyDeck(9, "Third", 2)))
+        val revB = repo.currentDeckRevision()
+        assertFalse(repo.invalidateDeckIfCurrent(session8, 8))
+        assertTrue(prefs.jitenDeckIsActive)
+        assertEquals(9, prefs.jitenDeckId)
+        assertEquals(revB, repo.currentDeckRevision())
+    }
+
+    @Test
     fun `studyDecks refreshes selected active state and addToDeck refuses inactive destination`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -350,6 +351,100 @@ class JitenSaveTest {
         assertEquals(JitenSaveOutcome.PreflightFailed, outcome)
         assertEquals(3, transport.calls.size)
         assertTrue(noDeckWordPost())
+    }
+
+    @Test
+    fun `word keys 404 returns deck missing and invalidates current deck`() = runBlocking {
+        val session = repo.session()!!
+        val revBefore = repo.currentDeckRevision()
+        transport.respond(200, resolvedBody())
+        transport.respond(404, """{}""")
+
+        val outcome = saveWordToJiten(repo, session, identity, "食べる。")
+
+        assertEquals(JitenSaveOutcome.DeckMissing, outcome)
+        assertEquals(2, transport.calls.size)
+        assertTrue(noDeckWordPost())
+        assertFalse(prefs.jitenDeckIsActive)
+        assertTrue(repo.currentDeckRevision() > revBefore)
+        assertEquals(repo.currentDeckRevision(), repo.deckChanges.value)
+        assertFalse(repo.isDeckCurrent(session))
+    }
+
+    @Test
+    fun `concurrent saves for same destination key serialize to one POST`() = runBlocking {
+        val session = repo.session()!!
+        cache.bindOwner(session.owner)
+        cache.putResolved(session.owner, JitenCache.resolveKey(identity), JitenKey(10, 0))
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, wordKeysBody())
+        transport.respondDelayed(200, activeDeckBody(), gate) { entered.complete(Unit) }
+
+        val first = async(Dispatchers.Default) {
+            saveWordToJiten(repo, session, identity, "食べる。")
+        }
+        withTimeout(5_000) { entered.await() }
+        val callsWhileHeld = transport.calls.size
+        val second = async(Dispatchers.Default) {
+            saveWordToJiten(repo, session, identity, "食べる。")
+        }
+        repeat(20) {
+            Thread.sleep(5)
+        }
+        assertEquals("second save waits before word-keys", callsWhileHeld, transport.calls.size)
+        assertFalse(second.isCompleted)
+
+        transport.respond(200, addBody(success = true, sentenceStored = true))
+        transport.respond(200, wordKeysBody(JitenKey(10, 0)))
+        gate.complete(Unit)
+        val firstOutcome = withTimeout(5_000) { first.await() }
+        val secondOutcome = withTimeout(5_000) { second.await() }
+
+        assertTrue("expected Added, got $firstOutcome", firstOutcome is JitenSaveOutcome.Added)
+        assertEquals(JitenSaveOutcome.AlreadyInDeck, secondOutcome)
+        assertEquals(
+            1,
+            transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") },
+        )
+        assertEquals(2, transport.calls.count { it.url.endsWith("/word-keys") })
+    }
+
+    @Test
+    fun `concurrent saves for different keys do not block each other`() = runBlocking {
+        val session = repo.session()!!
+        val identity2 = JitenWordIdentity(11, "飲む", "のむ", "飲む")
+        cache.bindOwner(session.owner)
+        cache.putResolved(session.owner, JitenCache.resolveKey(identity), JitenKey(10, 0))
+        cache.putResolved(session.owner, JitenCache.resolveKey(identity2), JitenKey(11, 0))
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, wordKeysBody())
+        transport.respondDelayed(200, activeDeckBody(), gate) { entered.complete(Unit) }
+
+        val first = async(Dispatchers.Default) {
+            saveWordToJiten(repo, session, identity, "食べる。")
+        }
+        withTimeout(5_000) { entered.await() }
+
+        transport.respond(200, wordKeysBody())
+        transport.respond(200, activeDeckBody())
+        transport.respond(200, addBody(success = true, sentenceStored = true))
+        val second = async(Dispatchers.Default) {
+            saveWordToJiten(repo, session, identity2, "飲む。")
+        }
+        val secondOutcome = withTimeout(5_000) { second.await() }
+        assertTrue("expected Added, got $secondOutcome", secondOutcome is JitenSaveOutcome.Added)
+        assertFalse("first key is still held behind its gate", first.isCompleted)
+
+        transport.respond(200, addBody(success = true, sentenceStored = true))
+        gate.complete(Unit)
+        val firstOutcome = withTimeout(5_000) { first.await() }
+        assertTrue("expected Added, got $firstOutcome", firstOutcome is JitenSaveOutcome.Added)
+        assertEquals(
+            2,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
     }
 
     @Test

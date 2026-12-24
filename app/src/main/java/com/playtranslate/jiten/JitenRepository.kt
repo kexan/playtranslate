@@ -62,6 +62,23 @@ class JitenRepository(
     private var stateMutationSeq = 0L
     private val latestStateMutationSeq = HashMap<JitenKey, Long>()
 
+    /** Per-destination save gate: serializes the membership check through the
+     *  POST for the same account, deck and resolved key. Different keys/decks
+     *  use different mutexes. Guarded by [saveGateLock] only for the short map
+     *  bookkeeping (never across network/stateLock waits). */
+    private data class SaveGateKey(
+        val owner: String,
+        val deckId: Int,
+        val key: JitenKey,
+    )
+
+    private class SaveGate(val mutex: Mutex = Mutex()) {
+        var references: Int = 0
+    }
+
+    private val saveGateLock = Any()
+    private val saveGates = HashMap<SaveGateKey, SaveGate>()
+
     private data class StateRead<T>(
         val readSeq: Long,
         val mutationSeq: Long,
@@ -744,6 +761,52 @@ class JitenRepository(
             }
         }
     }
+
+    /** Serialize save operations for one account, destination deck and
+     *  resolved key. The map entry is removed once the last waiter leaves. */
+    suspend fun <T> withSaveLock(
+        session: JitenSession,
+        key: JitenKey,
+        block: suspend () -> T,
+    ): T {
+        val gateKey = SaveGateKey(session.owner, session.deckId, key)
+        val gate = synchronized(saveGateLock) {
+            val entry = saveGates.getOrPut(gateKey) { SaveGate() }
+            entry.references++
+            entry
+        }
+        try {
+            return gate.mutex.withLock { block() }
+        } finally {
+            synchronized(saveGateLock) {
+                gate.references--
+                if (gate.references == 0 && saveGates[gateKey] === gate) {
+                    saveGates.remove(gateKey)
+                }
+            }
+        }
+    }
+
+    /** Whether [session] still names the live account and deck binding
+     *  (independent of the cached active flag). */
+    suspend fun isDeckBindingCurrent(session: JitenSession): Boolean =
+        stateLock.withLock { isDeckBindingCurrentLocked(session) }
+
+    /** Invalidate only [deckId]'s cached active state when it is still the
+     *  account's selected deck. Never affects another account or deck. */
+    suspend fun invalidateDeckIfCurrent(session: JitenSession, deckId: Int): Boolean =
+        stateLock.withLock {
+            if (!isAccountCurrentLocked(session) ||
+                session.deckId != deckId ||
+                prefs.jitenDeckId != deckId
+            ) {
+                return@withLock false
+            }
+            prefs.jitenDeckIsActive = false
+            deckRevision.incrementAndGet()
+            _deckChanges.value = deckRevision.get()
+            true
+        }
 
     /** Fresh, uncached check whether [key] already belongs to the session's
      *  destination deck, independent of deck activity. Fails when the
