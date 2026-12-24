@@ -162,6 +162,8 @@ class JitenChipsTest {
             cache.clear()
             prefs.jitenShowStatus = false
             prefs.jitenShowFrequency = showFrequency
+            val lookupsBefore = transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") }
+            val frequenciesBefore = transport.calls.count { it.url.endsWith("/frequency-ranks") }
             transport.respond(200, jitenResolvedBody())
             transport.respond(200, jitenLookupBody(0, decks = decks))
             if (showFrequency) transport.respond(200, frequencyBody(42))
@@ -172,8 +174,17 @@ class JitenChipsTest {
             assertEquals(if (showFrequency) 42 else null, chips.frequencyRank)
             assertEquals("static deck membership counts as in Jiten", inJiten, chips.inJiten)
             assertTrue(chips.membershipKnown)
+            assertEquals(
+                "lookup per case (showFrequency=$showFrequency)",
+                lookupsBefore + 1,
+                transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+            )
+            assertEquals(
+                "frequency request follows the flag (showFrequency=$showFrequency)",
+                frequenciesBefore + if (showFrequency) 1 else 0,
+                transport.calls.count { it.url.endsWith("/frequency-ranks") },
+            )
         }
-        assertEquals(2, transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") })
     }
 
     @Test

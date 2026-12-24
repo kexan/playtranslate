@@ -39,7 +39,10 @@ import com.playtranslate.model.DictionaryEntry
 import com.playtranslate.model.DictionaryResponse
 import com.playtranslate.model.Headword
 import com.playtranslate.model.Sense
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.InternalForInheritanceCoroutinesApi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -278,9 +281,43 @@ class WordDetailJitenSaveTest {
     private fun actionChip(): TextView? =
         root.findViewWithTag(JitenWordDetail.ACTION_CHIP_TAG)
 
+    private enum class CallbackOrder { BEFORE_OUTCOME, AFTER_OUTCOME, NONE }
+
+    /** Holds a transport response and captures the coroutine awaiting it so
+     *  tests can await that exact coroutine's completion after releasing. */
+    @OptIn(InternalForInheritanceCoroutinesApi::class)
+    private class CapturingGate(
+        private val delegate: CompletableDeferred<Unit> = CompletableDeferred(),
+    ) : CompletableDeferred<Unit> by delegate {
+        val captured = CompletableDeferred<Unit>()
+        var requestJob: Job? = null
+            private set
+
+        override suspend fun await(): Unit {
+            requestJob = kotlin.coroutines.coroutineContext[Job]
+            captured.complete(Unit)
+            return delegate.await()
+        }
+
+        fun release() = delegate.complete(Unit)
+    }
+
+    /** The coroutine launched directly on the binder's scope that owns [job]'s
+     *  transport request (the attach job, not its async child). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun directScopeChild(job: Job): Job {
+        var current = job
+        while (true) {
+            val parent = current.parent ?: return current
+            if (parent.parent == null) return current
+            current = parent
+        }
+    }
+
     private fun resetPage() {
         if (::binder.isInitialized) binder.release()
         cache.clear()
+        transport.calls.clear()
         ShadowToast.reset()
     }
 
@@ -592,18 +629,19 @@ class WordDetailJitenSaveTest {
 
     @Test
     fun `account switch while membership lookup is pending leaves pill hidden and writes nothing`() {
-        val gate = JitenGate()
+        val gate = CapturingGate()
         transport.respond(200, RESOLVED)
         transport.respondDelayed(200, jitenLookupBody(0), gate)
         bindWord("食べる")
-        awaitUntil("membership lookup in flight") { gate.entered.isCompleted }
+        awaitUntil("membership lookup in flight") { gate.captured.isCompleted }
         awaitDefinitionsAndAnki()
-        val pendingJobs = activeJobs()
+        val attachJob = directScopeChild(requireNotNull(gate.requestJob))
 
         transport.respond(200, """{"mastered":0}""")
         runBlocking { repo.connect("ak_B").getOrThrow() }
+        idle()
         gate.release()
-        awaitUntil("pending membership lookup finishes") { pendingJobs.any { !it.isActive } }
+        awaitUntil("pending membership lookup job finished") { attachJob.isCompleted }
 
         assertTrue(pillHiddenDisabled())
         assertEquals(0, wordPosts())
@@ -670,8 +708,12 @@ class WordDetailJitenSaveTest {
             prefs.jitenDeckIsActive = !inactiveAtRender
             bindWord("食べる")
             awaitDefinitionsAndAnki()
+            awaitUntil("inactiveAtRender=$inactiveAtRender authoritative New membership") {
+                val membership = jitenMembership()
+                membership.session != null && membership.known && !membership.inJiten
+            }
             if (inactiveAtRender) {
-                awaitUntil("inactive-at-render hides pill") { pillHiddenDisabled() }
+                awaitUntil("inactive-at-render hides pill for authoritative New") { pillHiddenDisabled() }
             } else {
                 awaitUntil("active page offers pill") { pillShownEnabled() }
                 prefs.jitenDeckIsActive = false
@@ -876,8 +918,8 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
-    fun `status absence callback restores save pill after definite Add rejection in either order`() {
-        for (callbackBeforeOutcome in listOf(false, true)) {
+    fun `definite Add rejection restores pill with callback before, after, or without a status action`() {
+        for (order in CallbackOrder.values()) {
             resetPage()
             prefs.jitenShowStatus = true
             prefs.jitenShowFrequency = false
@@ -901,41 +943,51 @@ class WordDetailJitenSaveTest {
             jitenPill.performClick()
             awaitUntil("add request in flight") { addGate.entered.isCompleted }
 
-            val readBackGate = JitenGate()
-            transport.respond(200, jitenLookupBody(0))
-            transport.respond(200, """{"success":true}""")
-            transport.respondDelayed(200, jitenLookupBody(0), readBackGate)
-            actionPill.performClick()
-            awaitUntil("status read-back held") { readBackGate.entered.isCompleted }
-            assertFalse(jitenPill.isVisible)
-            assertFalse(jitenPill.isEnabled)
-
-            if (callbackBeforeOutcome) {
+            if (order == CallbackOrder.NONE) {
                 addGate.release()
                 awaitUntil("deck missing toast") {
                     ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
                 }
-                awaitUntil("definitive rejection cleans up while callback held") {
-                    pillHiddenDisabled() && loadingCleared()
-                }
-                readBackGate.release()
-                awaitUntil("held status read-back delivered") {
-                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+                awaitUntil("no-callback rejection restores eligible pill") {
+                    pillShownEnabled() && loadingCleared()
                 }
             } else {
-                readBackGate.release()
-                awaitUntil("buffered absence delivered while Add pending") {
-                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
-                }
-                assertFalse("pending callback cannot restore before outcome", jitenPill.isVisible)
+                val readBackGate = JitenGate()
+                transport.respond(200, jitenLookupBody(0))
+                transport.respond(200, """{"success":true}""")
+                transport.respondDelayed(200, jitenLookupBody(0), readBackGate)
+                actionPill.performClick()
+                awaitUntil("status read-back held") { readBackGate.entered.isCompleted }
+                assertFalse(jitenPill.isVisible)
                 assertFalse(jitenPill.isEnabled)
-                addGate.release()
-                awaitUntil("deck missing toast") {
-                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+
+                if (order == CallbackOrder.AFTER_OUTCOME) {
+                    addGate.release()
+                    awaitUntil("deck missing toast") {
+                        ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+                    }
+                    awaitUntil("definitive rejection cleans up while callback held") {
+                        pillHiddenDisabled() && loadingCleared()
+                    }
+                    readBackGate.release()
+                    awaitUntil("held status read-back delivered") {
+                        ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+                    }
+                } else {
+                    readBackGate.release()
+                    awaitUntil("buffered absence delivered while Add pending") {
+                        ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+                    }
+                    assertFalse("pending callback cannot restore before outcome", jitenPill.isVisible)
+                    assertFalse(jitenPill.isEnabled)
+                    addGate.release()
+                    awaitUntil("deck missing toast") {
+                        ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+                    }
                 }
+                awaitUntil("absence callback after rejection restores pill") { pillShownEnabled() }
             }
-            awaitUntil("absence callback after rejection restores pill") { pillShownEnabled() }
-            awaitNewJobsDone(before, "definitive rejection flow")
+            awaitNewJobsDone(before, "definitive rejection flow$order")
             assertEquals(postsBefore + 1, wordPosts())
             assertTrue(failures.toString(), failures.isEmpty())
         }
