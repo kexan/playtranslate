@@ -14,9 +14,10 @@ class JitenCacheTest {
 
     private val owner = "ownerA"
 
+    private fun boundCache() = JitenCache(file).also { it.bindOwner(owner) }
+
     @Test fun `tracked keys persist across instances and reflect sync state`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
+        val cache = boundCache()
         assertFalse(cache.hasSynced(owner))
         assertEquals(0, cache.trackedCount(owner))
         assertFalse(cache.isTracked(owner, JitenKey(1, 0)))
@@ -27,11 +28,16 @@ class JitenCacheTest {
         assertEquals(2, again.trackedCount(owner))
         assertTrue(again.isTracked(owner, JitenKey(1, 0)))
         assertFalse(again.isTracked(owner, JitenKey(3, 0)))
+        assertTrue(file.readText().contains("\"version\":2"))
     }
 
-    @Test fun `malformed and older-schema cache reads as empty`() {
+    @Test fun `malformed, unversioned and older-schema cache reads as empty`() {
         file.writeText("{not json")
         assertFalse(JitenCache(file).hasSynced(owner))
+        file.writeText("""{"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],"lastSyncAt":7}""")
+        val unversioned = JitenCache(file)
+        assertFalse(unversioned.hasSynced(owner))
+        assertFalse(unversioned.isTracked(owner, JitenKey(1, 0)))
         file.writeText("""{"version":0,"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],"lastSyncAt":5}""")
         val old = JitenCache(file)
         assertFalse(old.hasSynced(owner))
@@ -42,8 +48,7 @@ class JitenCacheTest {
     }
 
     @Test fun `wrong owner reads are non-destructive and other account data survives`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
+        val cache = boundCache()
         cache.replaceTracked(owner, listOf(JitenKey(9, 0)), 5)
         cache.putStatesAndDecks(owner, JitenKey(9, 0), listOf(5), listOf(7))
         cache.putFrequency(owner, JitenKey(9, 0), JitenFrequencyCache(12, 0.5, fetchedAtMs = 1000))
@@ -69,8 +74,7 @@ class JitenCacheTest {
     }
 
     @Test fun `frequency honors ttl and keeps stale entry readable`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
+        val cache = boundCache()
         cache.putFrequency(owner, JitenKey(3, 1), JitenFrequencyCache(12, 0.5, fetchedAtMs = 1000))
         assertEquals(12, cache.frequency(owner, JitenKey(3, 1), nowMs = 1100, ttlMs = 500)?.rank)
         assertNull(cache.frequency(owner, JitenKey(3, 1), nowMs = 1600, ttlMs = 500))
@@ -78,8 +82,7 @@ class JitenCacheTest {
     }
 
     @Test fun `states and resolved entries persist and clear`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
+        val cache = boundCache()
         cache.putStatesAndDecks(owner, JitenKey(1, 0), listOf(1, 5), listOf(9, 11))
         val key = JitenCache.resolveKey(JitenWordIdentity(1, "食べる", "たべる", "食べる"))
         cache.putResolved(owner, key, JitenKey(1, 0))
@@ -103,7 +106,6 @@ class JitenCacheTest {
         assertFalse(cache.hasSynced(""))
         assertFalse(cache.hasSynced(owner))
         assertFalse(file.exists())
-
         cache.bindOwner(owner)
         cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 10)
         assertTrue(cache.hasSynced(owner))
@@ -114,28 +116,12 @@ class JitenCacheTest {
         assertTrue(cache.isTracked(owner, JitenKey(1, 0)))
         assertFalse(cache.isTracked(owner, JitenKey(2, 0)))
         assertEquals(10L, cache.lastSyncAt(owner))
-
         cache.clear()
         // After clear the cache is unbound: an old owner cannot write either.
         cache.replaceTracked(owner, listOf(JitenKey(3, 0)), 30)
         assertFalse(cache.hasSynced(owner))
         assertFalse(cache.isTracked(owner, JitenKey(3, 0)))
         assertFalse(file.exists())
-    }
-
-    @Test fun `persisted file records version and an unversioned file reads as empty`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
-        cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 7)
-
-        assertTrue(file.readText().contains("\"version\":2"))
-
-        file.writeText(
-            """{"owner":"ownerA","tracked":[{"wordId":1,"readingIndex":0}],"lastSyncAt":7}""",
-        )
-        val unversioned = JitenCache(file)
-        assertFalse(unversioned.hasSynced(owner))
-        assertFalse(unversioned.isTracked(owner, JitenKey(1, 0)))
     }
 
     @Test fun `version 1 cache keeps states and defaults deck memberships until persisted as version 2`() {
@@ -148,7 +134,6 @@ class JitenCacheTest {
         assertTrue(old.isTracked(owner, JitenKey(1, 0)))
         assertEquals(listOf(5), old.states(owner, JitenKey(9, 0)))
         assertNull(old.decks(owner, JitenKey(9, 0)))
-
         old.putDecks(owner, JitenKey(9, 0), listOf(7))
         assertTrue(file.readText().contains("\"version\":2"))
         val reloaded = JitenCache(file)
@@ -159,19 +144,16 @@ class JitenCacheTest {
     @Test fun `persist failure keeps state in memory and does not throw`() {
         val blocker = File(dir, "blocker").apply { writeText("x") }
         val badFile = File(blocker, "cache.json")
-        val cache = JitenCache(badFile)
-        cache.bindOwner(owner)
+        val cache = JitenCache(badFile).also { it.bindOwner(owner) }
 
         cache.replaceTracked(owner, listOf(JitenKey(1, 0)), 5)
-
         assertTrue(cache.hasSynced(owner))
         assertTrue(cache.isTracked(owner, JitenKey(1, 0)))
         assertFalse(badFile.exists())
     }
 
     @Test fun `batch resolved and state writes apply together and respect owner`() {
-        val cache = JitenCache(file)
-        cache.bindOwner(owner)
+        val cache = boundCache()
         val key1 = JitenKey(1, 0)
         val key2 = JitenKey(2, 1)
         val resolve1 = JitenCache.resolveKey(JitenWordIdentity(1, "a", null, "a"))
@@ -189,7 +171,6 @@ class JitenCacheTest {
         assertEquals(listOf(5, 6), reloaded.states(owner, key2))
         assertEquals(listOf(7), reloaded.decks(owner, key1))
         assertEquals(emptyList<Int>(), reloaded.decks(owner, key2))
-
         cache.putResolvedAndStates(
             "otherOwner",
             resolved = mapOf(resolve1 to JitenKey(9, 9)),
@@ -199,7 +180,6 @@ class JitenCacheTest {
         assertEquals(key1, cache.resolved(owner, resolve1))
         assertEquals(listOf(1), cache.states(owner, key1))
         assertEquals(listOf(7), cache.decks(owner, key1))
-
         cache.putResolvedAll(owner, mapOf(resolve1 to JitenKey(3, 0)))
         cache.putStatesAll(owner, mapOf(key1 to listOf(4)))
         cache.putDecks(owner, key1, listOf(8))
@@ -211,18 +191,14 @@ class JitenCacheTest {
     @Test fun `unchanged write retries persistence after a failed save`() {
         val blocker = File(dir, "blocker").apply { writeText("x") }
         val badFile = File(blocker, "cache.json")
-        val cache = JitenCache(badFile)
-        cache.bindOwner(owner)
+        val cache = JitenCache(badFile).also { it.bindOwner(owner) }
         val key = JitenKey(1, 0)
-
         cache.putStates(owner, key, listOf(5))
         assertEquals(listOf(5), cache.states(owner, key))
         assertFalse(badFile.exists())
-
         assertTrue(blocker.delete())
         assertTrue(blocker.mkdirs())
         cache.putStates(owner, key, listOf(5))
-
         assertTrue(badFile.exists())
         val reloaded = JitenCache(badFile)
         assertEquals(listOf(5), reloaded.states(owner, key))

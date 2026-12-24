@@ -23,8 +23,17 @@ class JitenClientTest {
     private val transport = RecordingTransport()
     private val client = JitenClient(transport)
 
+    private suspend fun assertSanitizedBodyError(body: String, call: suspend () -> Unit) {
+        val e = runCatching { call() }.exceptionOrNull()
+        assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
+        e as JitenApiException
+        assertEquals(200, e.statusCode)
+        assertFalse(e.message.orEmpty().contains(body))
+        assertNull(e.cause)
+    }
+
     @Test fun `tracked keys hit authenticated endpoint`() = runBlocking {
-        transport.respond(200, """[{"wordId":123,"readingIndex":2}]""")
+        transport.respond(200, jitenKeysBody(JitenKey(123, 2)))
         assertEquals(listOf(JitenKey(123, 2)), client.fetchTrackedKeys("ak_test"))
         assertEquals("GET", transport.last.method)
         assertEquals("https://api.jiten.moe/api/user/vocabulary/known-ids", transport.last.url)
@@ -32,17 +41,16 @@ class JitenClientTest {
     }
 
     @Test fun `401 and redirects become JitenApiException without body echo`() = runBlocking {
-        transport.respond(401, """{"secret":"do-not-copy"}""")
-        val e = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull() as JitenApiException
-        assertEquals(401, e.statusCode)
-        assertFalse(e.message!!.contains("do-not-copy"))
-        transport.respond(302, "moved")
-        val r = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull() as JitenApiException
-        assertEquals(302, r.statusCode)
+        for ((code, body) in listOf(401 to """{"secret":"do-not-copy"}""", 302 to "moved")) {
+            transport.respond(code, body)
+            val e = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull() as JitenApiException
+            assertEquals(code, e.statusCode)
+            assertFalse(e.message!!.contains("do-not-copy"))
+        }
     }
 
     @Test fun `resolve posts a pair and returns full echoed item`() = runBlocking {
-        transport.respond(200, """{"resolved":[{"word":"食べる","reading":"たべる","wordId":1358280,"readingIndex":1}]}""")
+        transport.respond(200, jitenResolvedBody(1358280, "食べる", "たべる", 1))
         val resolved = client.resolveWord("ak_test", "食べる", "たべる")
         assertEquals("食べる", resolved?.word)
         assertEquals("たべる", resolved?.reading)
@@ -53,14 +61,13 @@ class JitenClientTest {
     }
 
     @Test fun `add word omits null sentence and posts marked sentence and source`() = runBlocking {
-        transport.respond(200, """{"success":true,"sentenceStored":true,"sentenceLimitReached":false}""")
+        transport.respond(200, jitenAddBody(sentenceStored = true))
         val r = client.addDeckWord("ak_test", 9, JitenKey(1, 0), "**食べる**。", "PlayTranslate")
         assertTrue(r.success)
         assertEquals(true, r.sentenceStored)
         assertEquals("https://api.jiten.moe/api/srs/study-decks/9/words", transport.last.url)
         assertTrue(transport.last.body!!.contains("\"sentence\":\"**食べる**。\""))
-
-        transport.respond(200, """{"success":true,"sentenceStored":null,"sentenceLimitReached":false}""")
+        transport.respond(200, jitenAddBody(sentenceStored = null))
         client.addDeckWord("ak_test", 9, JitenKey(1, 0), null, "PlayTranslate")
         assertFalse(transport.last.body!!.contains("\"sentence\""))
     }
@@ -70,10 +77,8 @@ class JitenClientTest {
         client.setVocabularyState("ak_test", JitenKey(5, 1), "neverForget-add")
         assertEquals("https://api.jiten.moe/api/srs/set-vocabulary-state", transport.last.url)
         assertTrue(transport.last.body!!.contains("\"state\":\"neverForget-add\""))
-
         transport.respond(200, """{"global":{"rank":42,"percentage":0.12,"amount":7}}""")
         assertEquals(42, client.fetchFrequency("ak_test", JitenKey(123, 0)).global.rank)
-
         transport.respond(200, """{"result":[[1,5]],"decks":[[7]],"leeches":[false]}""")
         assertEquals(
             JitenLookupRow(listOf(1, 5), listOf(7)),
@@ -83,11 +88,12 @@ class JitenClientTest {
         assertEquals("https://api.jiten.moe/api/reader/lookup-vocabulary", transport.last.url)
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
         assertTrue(transport.last.body!!.contains("\"words\":[[123,2]]"))
-
         transport.respond(
             200,
-            """[{"userStudyDeckId":5,"name":"Mining","deckType":2,"isActive":true},""" +
-                """{"userStudyDeckId":6,"name":"Paused","deckType":2,"isActive":false}]""",
+            jitenStudyDecksBody(
+                JitenStudyDeck(5, "Mining", 2, isActive = true),
+                JitenStudyDeck(6, "Paused", 2, isActive = false),
+            ),
         )
         val studyDecks = client.fetchStudyDecks("ak_test")
         assertEquals(5, studyDecks[0].userStudyDeckId)
@@ -97,7 +103,7 @@ class JitenClientTest {
     }
 
     @Test fun `deck word keys decode and reject invalid keys sanitized`() = runBlocking {
-        transport.respond(200, """[{"wordId":10,"readingIndex":2},{"wordId":11,"readingIndex":0}]""")
+        transport.respond(200, jitenKeysBody(JitenKey(10, 2), JitenKey(11, 0)))
         assertEquals(
             listOf(JitenKey(10, 2), JitenKey(11, 0)),
             client.fetchDeckWordKeys("ak_test", 9),
@@ -108,7 +114,6 @@ class JitenClientTest {
             transport.last.url,
         )
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
-
         for (body in listOf(
             """[{"wordId":0,"readingIndex":0}]""",
             """[{"wordId":10,"readingIndex":256}]""",
@@ -116,49 +121,29 @@ class JitenClientTest {
             """{"keys":[]}""",
         )) {
             transport.respond(200, body)
-            val e = runCatching {
-                client.fetchDeckWordKeys("ak_test", 9)
-            }.exceptionOrNull()
-            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
-            e as JitenApiException
-            assertEquals(200, e.statusCode)
-            assertFalse(e.message.orEmpty().contains(body))
-            assertNull(e.cause)
+            assertSanitizedBodyError(body) { client.fetchDeckWordKeys("ak_test", 9) }
         }
     }
 
     @Test fun `review posts rating and client request id with sanitized errors`() = runBlocking {
-        transport.respond(200, """{"success":true}""")
-        client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.AGAIN, "cid-1")
-        assertEquals("POST", transport.last.method)
-        assertEquals("https://api.jiten.moe/api/srs/review", transport.last.url)
-        assertEquals("ak_test", transport.last.headers["X-Api-Key"])
-        val body = transport.last.body!!
-        assertTrue(body.contains("\"wordId\":1358280"))
-        assertTrue(body.contains("\"readingIndex\":1"))
-        assertTrue(body.contains("\"rating\":1"))
-        assertTrue(body.contains("\"clientRequestId\":\"cid-1\""))
-        assertEquals(1, JitenReviewRating.AGAIN.rating)
-        assertEquals(2, JitenReviewRating.HARD.rating)
-        assertEquals(3, JitenReviewRating.GOOD.rating)
-        assertEquals(4, JitenReviewRating.EASY.rating)
-
         for ((rating, expected) in listOf(
             JitenReviewRating.AGAIN to 1,
             JitenReviewRating.HARD to 2,
             JitenReviewRating.GOOD to 3,
             JitenReviewRating.EASY to 4,
         )) {
+            assertEquals(expected, rating.rating)
             transport.respond(200, """{"success":true}""")
             client.reviewWord("ak_test", JitenKey(1358280, 1), rating, "cid-$expected")
-            val posted = transport.last.body!!
-            assertTrue(posted, posted.contains("\"rating\":$expected"))
-            assertTrue(posted, posted.contains("\"clientRequestId\":\"cid-$expected\""))
+            assertEquals("POST", transport.last.method)
+            assertEquals("https://api.jiten.moe/api/srs/review", transport.last.url)
+            assertEquals("ak_test", transport.last.headers["X-Api-Key"])
+            val body = transport.last.body!!
+            assertTrue(body, body.contains("\"wordId\":1358280"))
+            assertTrue(body, body.contains("\"readingIndex\":1"))
+            assertTrue(body, body.contains("\"rating\":$expected"))
+            assertTrue(body, body.contains("\"clientRequestId\":\"cid-$expected\""))
         }
-        transport.respond(200, """{"success":true}""")
-        client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.GOOD, "cid-2")
-        assertTrue(transport.last.body!!.contains("\"rating\":3"))
-        assertTrue(transport.last.body!!.contains("\"clientRequestId\":\"cid-2\""))
 
         transport.respond(401, """{"secret":"do-not-copy"}""")
         val e = runCatching {
@@ -172,7 +157,10 @@ class JitenClientTest {
     @Test fun `resolveWords batches pairs and preserves every echoed row`() = runBlocking {
         transport.respond(
             200,
-            """{"resolved":[{"word":"食べる","reading":"たべる","wordId":123,"readingIndex":1},{"word":"飲む","reading":"のむ","wordId":0,"readingIndex":0}]}""",
+            jitenResolvedRowsBody(
+                jitenResolvedRow(123, "食べる", "たべる", 1),
+                jitenResolvedRow(0, "飲む", "のむ", 0),
+            ),
         )
         val rows = client.resolveWords(
             "ak_test",
@@ -191,14 +179,19 @@ class JitenClientTest {
             ),
         )
         assertFalse(transport.last.body!!.contains("\"parseWords\":true"))
-
         val calls = transport.calls.size
         assertTrue(client.resolveWords("ak_test", emptyList()).isEmpty())
         assertEquals(calls, transport.calls.size)
     }
 
     @Test fun `lookupKnownStatesBatch sends all keys and requires one aligned row each`() = runBlocking {
-        transport.respond(200, """{"result":[[1,5],[],[]],"decks":[[7],[],[]]}""")
+        transport.respond(
+            200,
+            jitenLookupBatchBody(
+                listOf(listOf(1, 5), emptyList(), emptyList()),
+                listOf(listOf(7), emptyList(), emptyList()),
+            ),
+        )
         val rows = client.lookupKnownStatesBatch(
             "ak_test",
             listOf(JitenKey(10, 0), JitenKey(20, 1), JitenKey(30, 2)),
@@ -215,11 +208,9 @@ class JitenClientTest {
         assertEquals("https://api.jiten.moe/api/reader/lookup-vocabulary", transport.last.url)
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
         assertTrue(transport.last.body!!.contains("\"words\":[[10,0],[20,1],[30,2]]"))
-
         val calls = transport.calls.size
         assertEquals(emptyList<JitenLookupRow>(), client.lookupKnownStatesBatch("ak_test", emptyList()))
         assertEquals(calls, transport.calls.size)
-
         for (body in listOf(
             "{}",
             """{"result":[[1]]}""",
@@ -229,17 +220,12 @@ class JitenClientTest {
             """{"result":[[1],[2],[3]],"decks":[[7],[],[],[]]}""",
         )) {
             transport.respond(200, body)
-            val e = runCatching {
+            assertSanitizedBodyError(body) {
                 client.lookupKnownStatesBatch(
                     "ak_test",
                     listOf(JitenKey(1, 0), JitenKey(2, 0), JitenKey(3, 0)),
                 )
-            }.exceptionOrNull()
-            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
-            e as JitenApiException
-            assertEquals(200, e.statusCode)
-            assertFalse(e.message.orEmpty().contains(body))
-            assertNull(e.cause)
+            }
         }
 
         transport.respond(401, """{"secret":"do-not-copy"}""")
@@ -252,12 +238,11 @@ class JitenClientTest {
     }
 
     @Test fun `lookup requires exactly one result row while accepting an empty inner row`() = runBlocking {
-        transport.respond(200, """{"result":[[]],"decks":[[]]}""")
+        transport.respond(200, jitenLookupBody(emptyList(), emptyList()))
         assertEquals(
             JitenLookupRow(emptyList(), emptyList()),
             client.lookupKnownStates("ak_test", JitenKey(123, 2)),
         )
-
         for (body in listOf(
             "{}",
             """{"result":[]}""",
@@ -267,14 +252,7 @@ class JitenClientTest {
             """{"result":[[]],"decks":[[],[]]}""",
         )) {
             transport.respond(200, body)
-            val e = runCatching {
-                client.lookupKnownStates("ak_test", JitenKey(123, 2))
-            }.exceptionOrNull()
-            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
-            e as JitenApiException
-            assertEquals(200, e.statusCode)
-            assertFalse(e.message.orEmpty().contains(body))
-            assertNull(e.cause)
+            assertSanitizedBodyError(body) { client.lookupKnownStates("ak_test", JitenKey(123, 2)) }
         }
     }
 
@@ -285,13 +263,9 @@ class JitenClientTest {
     }
 
     @Test fun `malformed response decoding throws sanitized JitenApiException`() = runBlocking {
-        transport.respond(200, """{"secret":"sentinel-secret-value","wordId":"not-a-number"}""")
-        val e = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull()
-        assertTrue("expected JitenApiException, got $e", e is JitenApiException)
-        e as JitenApiException
-        assertEquals(200, e.statusCode)
-        assertFalse(e.message!!.contains("sentinel-secret-value"))
-        assertNull(e.cause)
+        val body = """{"secret":"sentinel-secret-value","wordId":"not-a-number"}"""
+        transport.respond(200, body)
+        assertSanitizedBodyError(body) { client.fetchTrackedKeys("ak_test") }
     }
 
     @Test fun `malformed api key header fails sanitized before sending`() = runBlocking {
