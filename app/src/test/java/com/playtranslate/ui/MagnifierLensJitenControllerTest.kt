@@ -511,6 +511,12 @@ class MagnifierLensJitenControllerTest {
 
             val id = jitenRow().id
             val add = addAction()
+            val originalAdd = requireNotNull(lens.onJitenAddWithBinding)
+            var addCallbacks = 0
+            lens.onJitenAddWithBinding = { secondary, binding ->
+                addCallbacks++
+                originalAdd(secondary, binding)
+            }
             lens.tapRowForTest(id, add)
             awaitUntil("${case.name}: add in flight") { gate.entered.isCompleted }
             lens.tapRowForTest(id, add)
@@ -534,13 +540,25 @@ class MagnifierLensJitenControllerTest {
             assertEquals(currentControls(addable = false), jitenRow().jiten)
             assertNull(jitenRow().jiten?.jitenAddAction())
 
+            val addCallbacksBefore = addCallbacks
             val addCalls = transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") }
+            val callsBefore = transport.calls.size
             lens.tapRowForTest(jitenRow().id, add)
             idle()
+            assertEquals(
+                "${case.name}: stale Add must not dispatch a callback",
+                addCallbacksBefore,
+                addCallbacks,
+            )
             assertEquals(
                 "${case.name}: stale Add must not send a second POST",
                 addCalls,
                 transport.calls.count { it.url.endsWith("/srs/study-decks/9/words") },
+            )
+            assertEquals(
+                "${case.name}: stale Add must not send any request",
+                callsBefore,
+                transport.calls.size,
             )
         }
     }

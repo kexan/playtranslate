@@ -701,6 +701,8 @@ class WordDetailJitenSaveTest {
 
     @Test
     fun `inactive deck is hidden at render and refuses a stale rendered Add`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
         for (inactiveAtRender in listOf(true, false)) {
             resetPage()
             transport.respond(200, RESOLVED)
@@ -708,9 +710,9 @@ class WordDetailJitenSaveTest {
             prefs.jitenDeckIsActive = !inactiveAtRender
             bindWord("食べる")
             awaitDefinitionsAndAnki()
-            awaitUntil("inactiveAtRender=$inactiveAtRender authoritative New membership") {
-                val membership = jitenMembership()
-                membership.session != null && membership.known && !membership.inJiten
+            awaitUntil("inactiveAtRender=$inactiveAtRender authoritative New rendered") {
+                statusChip()?.text?.toString() == "Jiten: New" &&
+                    actionChip()?.text?.toString() == "Master in Jiten"
             }
             if (inactiveAtRender) {
                 awaitUntil("inactive-at-render hides pill for authoritative New") { pillHiddenDisabled() }
