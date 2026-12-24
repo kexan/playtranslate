@@ -977,6 +977,130 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `status absence callback after definite Add rejection restores save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitUntil("New offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        val addGate = CompletableDeferred<Unit>()
+        val addEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
+        jitenPill.performClick()
+        awaitUntil("add request in flight") { addEntered.isCompleted }
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        val readBackGate = CompletableDeferred<Unit>()
+        val readBackEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(200, lookupBody(0), readBackGate) {
+            readBackEntered.complete(Unit)
+        }
+        actionPill.performClick()
+        awaitUntil("status read-back held") { readBackEntered.isCompleted }
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        addGate.complete(Unit)
+        awaitUntil("deck missing toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+        }
+        awaitUntil("definitive rejection cleans up while callback is held") {
+            !jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        val addCalls = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+        assertEquals(1, addCalls)
+
+        readBackGate.complete(Unit)
+        awaitUntil("held status read-back delivered") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+        }
+        awaitUntil("absence callback after rejection restores pill") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertEquals(
+            addCalls,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `buffered status absence callback during definite Add rejection restores save pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitUntil("New offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        val addGate = CompletableDeferred<Unit>()
+        val addEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
+        jitenPill.performClick()
+        awaitUntil("add request in flight") { addEntered.isCompleted }
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        val readBackGate = CompletableDeferred<Unit>()
+        val readBackEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(200, lookupBody(0), readBackGate) {
+            readBackEntered.complete(Unit)
+        }
+        actionPill.performClick()
+        awaitUntil("status read-back held") { readBackEntered.isCompleted }
+
+        readBackGate.complete(Unit)
+        awaitUntil("held status read-back delivered while Add pending") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+        }
+        settle()
+        assertFalse("pending callback cannot restore before outcome", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        addGate.complete(Unit)
+        awaitUntil("deck missing toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_deck_missing)
+        }
+        awaitUntil("buffered absence callback restores pill on rejection") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertEquals(
+            1,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `non-ambiguous deck-missing outcome keeps save pill eligible`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))

@@ -665,9 +665,13 @@ class WordDetailBinder(
         var jitenPill: JitenSavePill? = null
         var jitenSaving = false
         /** Once an Add tap starts, stale attach membership callbacks must not
-         *  restore an absent membership; only invalidating answers (unknown or
-         *  in-Jiten) may still apply until the page is reopened. */
-        var jitenAddStarted = false
+         *  restore an absent membership for a write that may have landed; only
+         *  invalidating answers (unknown or in-Jiten) apply while gated. A
+         *  definitive no-write outcome restores the gate and applies the latest
+         *  callback observed while pending. */
+        var jitenMembershipCallbacksGated = false
+        var jitenAddPending = false
+        var jitenBufferedMembership: JitenWordMembership? = null
         var jitenBaseBottomPadding = 0
         var jitenTwoPillsBottomPadding = 0
         var jitenPillIdentity: JitenWordIdentity? = null
@@ -884,10 +888,16 @@ class WordDetailBinder(
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
                 pageArgs, pageJitenIdentity,
                 onJitenMembershipChanged = { membership ->
-                    val restoresEligibility = membership.known && !membership.inJiten
-                    if (!jitenAddStarted || !restoresEligibility) {
+                    if (!jitenMembershipCallbacksGated) {
                         jitenMembership = membership
                         renderJitenSavePill()
+                    } else {
+                        if (jitenAddPending) jitenBufferedMembership = membership
+                        val restoresEligibility = membership.known && !membership.inJiten
+                        if (!restoresEligibility) {
+                            jitenMembership = membership
+                            renderJitenSavePill()
+                        }
                     }
                 },
             )
@@ -944,7 +954,9 @@ class WordDetailBinder(
                             return@setOnClickListener
                         }
                         val sentence = ankiSentence().original
-                        jitenAddStarted = true
+                        jitenMembershipCallbacksGated = true
+                        jitenAddPending = true
+                        jitenBufferedMembership = null
                         jitenSaving = true
                         pill.setLoading(true)
                         scope.launch {
@@ -957,7 +969,14 @@ class WordDetailBinder(
                                 if (!stillBound) {
                                     withContext(Dispatchers.Main) {
                                         if (ui.isAlive) {
-                                            jitenMembership = JitenWordMembership()
+                                            // Rejected before any write: callbacks
+                                            // may apply again, including one observed
+                                            // while the tap was pending.
+                                            jitenAddPending = false
+                                            jitenMembershipCallbacksGated = false
+                                            val buffered = jitenBufferedMembership
+                                            jitenBufferedMembership = null
+                                            jitenMembership = buffered ?: JitenWordMembership()
                                             renderJitenSavePill()
                                         }
                                     }
@@ -971,10 +990,14 @@ class WordDetailBinder(
                                         if (repo.currentAccountGeneration() !=
                                             boundSession.generation
                                         ) {
+                                            jitenAddPending = false
+                                            jitenBufferedMembership = null
                                             jitenMembership = JitenWordMembership()
                                         } else {
                                             when (saved) {
                                                 is JitenSaveOutcome.Added -> {
+                                                    jitenAddPending = false
+                                                    jitenBufferedMembership = null
                                                     jitenMembership = JitenWordMembership(
                                                         known = true,
                                                         inJiten = true,
@@ -986,11 +1009,25 @@ class WordDetailBinder(
                                                 // was lost, so membership is unknown and
                                                 // the pill stays hidden until re-read.
                                                 is JitenSaveOutcome.Failed -> {
+                                                    jitenAddPending = false
+                                                    jitenBufferedMembership = null
                                                     jitenMembership = JitenWordMembership()
                                                 }
+                                                // Definitive rejection: no write landed, so
+                                                // re-allow attach callbacks and apply any
+                                                // authoritative callback observed while
+                                                // pending.
                                                 is JitenSaveOutcome.NoDeck,
                                                 is JitenSaveOutcome.DeckMissing,
-                                                is JitenSaveOutcome.WordNotResolved -> Unit
+                                                is JitenSaveOutcome.WordNotResolved -> {
+                                                    jitenAddPending = false
+                                                    jitenMembershipCallbacksGated = false
+                                                    val buffered = jitenBufferedMembership
+                                                    jitenBufferedMembership = null
+                                                    if (buffered != null) {
+                                                        jitenMembership = buffered
+                                                    }
+                                                }
                                             }
                                         }
                                         if (repo.isDeckCurrent(boundSession)) {
@@ -1012,6 +1049,8 @@ class WordDetailBinder(
                                 // the word is still absent from Jiten.
                                 withContext(NonCancellable + Dispatchers.Main) {
                                     if (ui.isAlive) {
+                                        jitenAddPending = false
+                                        jitenBufferedMembership = null
                                         jitenMembership = JitenWordMembership()
                                         renderJitenSavePill()
                                     }
