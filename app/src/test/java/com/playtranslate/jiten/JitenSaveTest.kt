@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.Prefs
 import com.playtranslate.TestSecretCodec
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -11,12 +12,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
-import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -291,6 +290,7 @@ class JitenSaveTest {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         var first: Deferred<JitenSaveOutcome>? = null
         var second: Deferred<JitenSaveOutcome>? = null
+        var failure: Throwable? = null
         try {
             transport.respond(200, jitenResolvedBody())
             transport.respond(200, jitenKeysBody())
@@ -309,8 +309,8 @@ class JitenSaveTest {
                 saveWordToJiten(repo, session, identity2, "食べる。")
             }
             second = secondJob
-            secondDispatcher.runNext()
-            secondDispatcher.runNext()
+            assertTrue(secondDispatcher.runNext())
+            assertTrue(secondDispatcher.runNext())
             assertEquals(callsWhileFirstHeld, transport.calls.size)
             assertFalse(secondJob.isCompleted)
             assertFalse(secondDispatcher.hasPendingTask())
@@ -319,7 +319,7 @@ class JitenSaveTest {
             transport.respond(200, jitenKeysBody(JitenKey(10, 0)))
             firstGate.release()
             val firstOutcome = withTimeout(5_000) { firstJob.await() }
-            while (!secondJob.isCompleted) secondDispatcher.runNext()
+            while (!secondJob.isCompleted) assertTrue(secondDispatcher.runNext())
             val secondOutcome = withTimeout(5_000) { secondJob.await() }
             assertTrue("expected Added, got $firstOutcome", firstOutcome is JitenSaveOutcome.Added)
             assertEquals(JitenSaveOutcome.AlreadyInDeck, secondOutcome)
@@ -328,42 +328,75 @@ class JitenSaveTest {
             assertEquals(2, wordKeyCalls.size)
             val addIndex = transport.calls.indexOfFirst { it.url.endsWith("/srs/study-decks/9/words") }
             assertTrue(wordKeyCalls.first().index < addIndex && addIndex < wordKeyCalls.last().index)
-        } finally {
+        } catch (t: Throwable) {
+            failure = t
+        }
+        try {
             firstGate.release()
             scope.cancel()
-            secondDispatcher.drain()
             withTimeoutOrNull(5_000) {
                 while (first?.isCompleted == false || second?.isCompleted == false) {
-                    if (!secondDispatcher.runNextOrNull()) break
+                    secondDispatcher.runNext(1_000)
                 }
             }
             secondDispatcher.drain()
+            if (first?.isCompleted == false || second?.isCompleted == false) {
+                throw AssertionError(
+                    "save race cleanup timed out: first=${first?.isCompleted}, " +
+                        "second=${second?.isCompleted}, pending=${secondDispatcher.hasPendingTask()}",
+                )
+            }
+        } catch (t: Throwable) {
+            val current = failure
+            if (current != null) current.addSuppressed(t) else failure = t
         }
+        val error = failure
+        if (error != null) throw error
     }
 
     private class ManualDispatcher : CoroutineDispatcher() {
-        private val tasks = Channel<Runnable>(Channel.UNLIMITED)
-        private val pending = AtomicInteger(0)
+        private val lock = Any()
+        private val tasks = ArrayDeque<Runnable>()
+        private var waiter: CompletableDeferred<Unit>? = null
+
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            pending.incrementAndGet()
-            tasks.trySend(block)
+            val notify = synchronized(lock) {
+                tasks.addLast(block)
+                waiter?.also { waiter = null }
+            }
+            notify?.complete(Unit)
         }
-        suspend fun runNext() {
-            val task = withTimeout(5_000) { tasks.receive() }
-            pending.decrementAndGet()
-            task.run()
+
+        fun hasPendingTask(): Boolean = synchronized(lock) { tasks.isNotEmpty() }
+
+        suspend fun runNext(timeoutMs: Long = 5_000): Boolean {
+            while (true) {
+                val task = synchronized(lock) { tasks.removeFirstOrNull() }
+                if (task != null) {
+                    task.run()
+                    return true
+                }
+                val notify = CompletableDeferred<Unit>()
+                val signal = synchronized(lock) {
+                    if (tasks.isNotEmpty()) null else {
+                        waiter = notify
+                        notify
+                    }
+                }
+                if (signal == null) continue
+                var woke = false
+                try {
+                    woke = withTimeoutOrNull(timeoutMs) { signal.await() } != null
+                } finally {
+                    if (!woke) synchronized(lock) { if (waiter === signal) waiter = null }
+                }
+                if (!woke) return false
+            }
         }
-        suspend fun runNextOrNull(): Boolean {
-            val task = withTimeoutOrNull(1_000) { tasks.receive() } ?: return false
-            pending.decrementAndGet()
-            task.run()
-            return true
-        }
-        fun hasPendingTask(): Boolean = pending.get() > 0
+
         fun drain() {
             while (true) {
-                val task = tasks.tryReceive().getOrNull() ?: return
-                pending.decrementAndGet()
+                val task = synchronized(lock) { tasks.removeFirstOrNull() } ?: return
                 task.run()
             }
         }
