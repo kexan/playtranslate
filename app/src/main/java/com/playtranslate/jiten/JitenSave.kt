@@ -22,6 +22,32 @@ suspend fun saveWordToJiten(
     sentence: String?,
 ): JitenSaveOutcome {
     if (session.deckId < 0) return JitenSaveOutcome.NoDeck
+    // Revalidate the destination deck live at save time: a cached active
+    // flag can be stale after the deck is paused/removed on Jiten, and a
+    // lookup-vocabulary absence would otherwise repeat the Add.
+    val studyDecks = try {
+        repo.studyDecks(session).getOrElse { e ->
+            if (e is CancellationException) throw e
+            return JitenSaveOutcome.Failed
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        return JitenSaveOutcome.Failed
+    }
+    val selectedDeck = studyDecks.firstOrNull { it.userStudyDeckId == session.deckId }
+    if (selectedDeck == null || selectedDeck.deckType != 2 || !selectedDeck.isActive) {
+        return JitenSaveOutcome.DeckMissing
+    }
+    val deckCurrent = try {
+        repo.isDeckCurrent(session)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
+    if (!deckCurrent) return JitenSaveOutcome.Failed
+
     val key = try {
         repo.resolveResult(session, identity).getOrElse { e ->
             if (e is CancellationException) throw e

@@ -204,6 +204,9 @@ class SourceTextLensJitenTest {
     private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()) =
         com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
+    private fun activeDeckBody(deckId: Int = 9) =
+        """[{"userStudyDeckId":$deckId,"name":"Mining","deckType":2,"isActive":true}]"""
+
     private fun showingLens(): MagnifierLens? =
         SourceTextLens::class.java.getDeclaredField("lens").apply { isAccessible = true }
             .get(lens) as MagnifierLens?
@@ -393,6 +396,7 @@ class SourceTextLensJitenTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respond(200, lookupBody(5))
         startLens()

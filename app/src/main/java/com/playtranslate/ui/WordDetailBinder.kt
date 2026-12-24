@@ -1004,7 +1004,12 @@ class WordDetailBinder(
                                 if (!stillBoundAfter) {
                                     withContext(Dispatchers.Main) {
                                         if (ui.isAlive) {
+                                            // No write was attempted: reopen
+                                            // callbacks, but do not replay a
+                                            // stale buffered answer over this
+                                            // fresh check.
                                             jitenAddPending = false
+                                            jitenMembershipCallbacksGated = false
                                             jitenBufferedMembership = null
                                             jitenMembership = JitenWordMembership()
                                             renderJitenSavePill()
@@ -1020,6 +1025,7 @@ class WordDetailBinder(
                                     withContext(Dispatchers.Main) {
                                         if (ui.isAlive) {
                                             jitenAddPending = false
+                                            jitenMembershipCallbacksGated = false
                                             jitenBufferedMembership = null
                                             jitenMembership = JitenWordMembership()
                                             if (repo.isDeckCurrent(boundSession)) {
@@ -1038,6 +1044,7 @@ class WordDetailBinder(
                                     withContext(Dispatchers.Main) {
                                         if (ui.isAlive) {
                                             jitenAddPending = false
+                                            jitenMembershipCallbacksGated = false
                                             jitenBufferedMembership = null
                                             jitenMembership = JitenWordMembership(
                                                 known = true,

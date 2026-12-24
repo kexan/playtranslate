@@ -168,6 +168,9 @@ class MagnifierLensJitenControllerTest {
     private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()) =
         com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
+    private fun activeDeckBody(deckId: Int = 9) =
+        """[{"userStudyDeckId":$deckId,"name":"Mining","deckType":2,"isActive":true}]"""
+
     private fun startWordLookup() {
         val line = OcrManager.OcrLine(text = "食べる", bounds = Rect(0, 0, 100, 30))
         controller.lookUpWord(
@@ -439,6 +442,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate) {
             entered.complete(Unit)
         }
@@ -466,7 +470,35 @@ class MagnifierLensJitenControllerTest {
         assertTrue(body, body.contains("\"source\":\"PlayTranslate\""))
         awaitControls(addable = false)
         assertEquals(listOf("食べる" to listOf(JitenStatusKind.MASTERED)), stateChanges)
-        assertEquals(5, transport.calls.size)
+        assertEquals(6, transport.calls.size)
+    }
+
+    @Test
+    fun `inactive deck discovered at save time refuses Add and refreshes flag`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""",
+        )
+        startWordLookup()
+        awaitControls(addable = true)
+        val add = addAction()
+        ShadowToast.reset()
+
+        lens.tapRowForTest(jitenRow().id, add)
+
+        awaitUntil("deck missing toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_save_deck_missing)
+        }
+        awaitControls(addable = false)
+        assertFalse(prefs.jitenDeckIsActive)
+        assertNull(jitenRow().jiten?.jitenAddAction())
+        assertEquals(
+            0,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
     }
 
     @Test
@@ -474,6 +506,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respond(200, lookupBody(0, decks = listOf(9)))
         startWordLookup()
@@ -599,6 +632,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true}""", gate) { entered.complete(Unit) }
         startWordLookup()
         awaitControls(addable = true)
@@ -716,6 +750,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate) {
             entered.complete(Unit)
         }
@@ -745,6 +780,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", addGate) {
             addEntered.complete(Unit)
         }
@@ -781,6 +817,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respondDelayed(200, lookupBody(5), refreshGate) {
             refreshEntered.complete(Unit)

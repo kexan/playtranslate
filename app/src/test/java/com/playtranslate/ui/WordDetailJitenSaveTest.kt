@@ -102,6 +102,12 @@ class WordDetailJitenSaveTest {
     private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()): String =
         com.playtranslate.jiten.jitenLookupBody(states.toList(), decks)
 
+    private fun activeDeckBody(deckId: Int = 9) =
+        """[{"userStudyDeckId":$deckId,"name":"Mining","deckType":2,"isActive":true}]"""
+
+    private fun inactiveDeckBody(deckId: Int = 9) =
+        """[{"userStudyDeckId":$deckId,"name":"Mining","deckType":2,"isActive":false}]"""
+
     private class FakeEngine : SourceLanguageEngine {
         override val profile = SourceLanguageProfiles[SourceLangId.JA]
         override suspend fun preload(): PreloadResult = PreloadResult.Success
@@ -262,12 +268,13 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
         jitenPill.performClick()
         awaitUntil("add request in flight") { entered.isCompleted }
-        assertEquals(4, transport.calls.size)
+        assertEquals(5, transport.calls.size)
         assertTrue("save request targets the deck", transport.calls.last().url.endsWith("/srs/study-decks/9/words"))
         assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
 
@@ -445,6 +452,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -542,6 +550,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -562,6 +571,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -873,6 +883,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(500, """{"secret":"do-not-show"}""")
         openWord("食べる")
         val before = transport.calls.count {
@@ -930,6 +941,7 @@ class WordDetailJitenSaveTest {
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(500, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -1001,6 +1013,7 @@ class WordDetailJitenSaveTest {
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -1070,6 +1083,7 @@ class WordDetailJitenSaveTest {
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -1113,6 +1127,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(404, """{}""")
         openWord("食べる")
 
@@ -1238,6 +1253,132 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `inactive deck discovered at save time refuses save and refreshes flag`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        assertTrue(prefs.jitenDeckIsActive)
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, inactiveDeckBody())
+        jitenPill.performClick()
+        awaitUntil("deck refresh hides the pill") {
+            transport.calls.count { it.method == "GET" && it.url.endsWith("/srs/study-decks") } == 1 &&
+                !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        settle()
+        assertFalse(prefs.jitenDeckIsActive)
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `fresh membership present reopens callbacks for later absence`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitUntil("New offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        transport.respond(200, lookupBody(5))
+        jitenPill.performClick()
+        awaitUntil("fresh membership present hides the pill") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(0))
+        actionPill.performClick()
+        awaitUntil("later authoritative absence restores the pill") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `failed fresh precheck discards buffered callback and reopens gate`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitUntil("New offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+        val freshGate = CompletableDeferred<Unit>()
+        val freshEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(503, """{}""", freshGate) { freshEntered.complete(Unit) }
+        jitenPill.performClick()
+        awaitUntil("fresh membership check in flight") { freshEntered.isCompleted }
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(0))
+        actionPill.performClick()
+        awaitUntil("buffered absence delivered during precheck") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+        }
+        settle()
+        assertFalse("pending callback cannot restore while gated", jitenPill.isVisible)
+
+        freshGate.complete(Unit)
+        awaitUntil("fresh precheck failure toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_failed)
+        }
+        awaitUntil("failed precheck hides pill and clears loading") {
+            !jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        settle()
+        assertFalse("stale buffered absence must not replay on failure", jitenPill.isVisible)
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        transport.respond(200, lookupBody(0))
+        actionPill.performClick()
+        awaitUntil("later valid callback restores the pill") {
+            jitenPill.isVisible && jitenPill.isEnabled
+        }
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `inactive destination after eligible render refuses save`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
@@ -1264,6 +1405,7 @@ class WordDetailJitenSaveTest {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, activeDeckBody())
         transport.respond(200, ADDED)
         openWord("食べる")
 
@@ -1271,6 +1413,13 @@ class WordDetailJitenSaveTest {
         awaitUntil("save success toast") {
             ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_saved_word)
         }
+        assertEquals(1, transport.calls.count { it.method == "GET" && it.url.endsWith("/srs/study-decks") })
+        assertEquals(
+            1,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
         awaitUntil("save completion hides the pill and clears loading") {
             !jitenPill.isVisible &&
                 !jitenPill.isEnabled &&

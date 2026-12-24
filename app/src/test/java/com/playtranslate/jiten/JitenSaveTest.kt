@@ -74,6 +74,9 @@ class JitenSaveTest {
     private fun noDeckWordPost() =
         transport.calls.none { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") }
 
+    private fun activeDeckBody(deckId: Int = 9) =
+        """[{"userStudyDeckId":$deckId,"name":"Mining","deckType":2,"isActive":true}]"""
+
     @Test
     fun `no deck returns no deck without transport calls`() = runBlocking {
         prefs.jitenDeckId = -1
@@ -89,19 +92,22 @@ class JitenSaveTest {
     @Test
     fun `empty resolve returns word not resolved`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, """{"resolved":[]}""")
 
         val outcome = saveWordToJiten(repo, session, identity, "食べる。")
 
         assertEquals(JitenSaveOutcome.WordNotResolved, outcome)
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
 
     @Test
     fun `mismatched resolve word id or echoed pair returns word not resolved without add`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody(wordId = 999))
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody(reading = "のむ"))
 
         assertEquals(
@@ -112,7 +118,7 @@ class JitenSaveTest {
             JitenSaveOutcome.WordNotResolved,
             saveWordToJiten(repo, session, identity, null),
         )
-        assertEquals(2, transport.calls.size)
+        assertEquals(4, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
 
@@ -124,6 +130,7 @@ class JitenSaveTest {
             """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10,"readingIndex":null}]}""",
             """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10,"readingIndex":256}]}""",
         )) {
+            transport.respond(200, activeDeckBody())
             transport.respond(200, body)
             assertEquals(
                 JitenSaveOutcome.WordNotResolved,
@@ -132,12 +139,13 @@ class JitenSaveTest {
             assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))
             assertTrue(noDeckWordPost())
         }
-        assertEquals(3, transport.calls.size)
+        assertEquals(6, transport.calls.size)
     }
 
     @Test
     fun `matched save with stored sentence returns added and marks the sentence`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(200, addBody(success = true, sentenceStored = true))
 
@@ -147,11 +155,16 @@ class JitenSaveTest {
         val add = transport.calls.last()
         assertTrue(add.url.endsWith("/srs/study-decks/9/words"))
         assertTrue(add.body!!.contains("\"**食べる**。\""))
+        assertEquals(
+            1,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
     }
 
     @Test
     fun `long sentence is skipped and omitted from the add body`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(200, addBody(success = true, sentenceStored = null))
         val longSentence = "あ".repeat(160) + "食べる"
@@ -166,6 +179,7 @@ class JitenSaveTest {
     @Test
     fun `short sentence without target is skipped and omitted from the add body`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(200, addBody(success = true, sentenceStored = null))
 
@@ -179,30 +193,33 @@ class JitenSaveTest {
     @Test
     fun `resolve 500 returns failed without issuing a word post`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(500, """{}""")
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
         assertEquals(JitenSaveOutcome.Failed, outcome)
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
 
     @Test
     fun `resolve 401 returns failed without issuing a word post`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(401, """{"secret":"revoked"}""")
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
         assertEquals(JitenSaveOutcome.Failed, outcome)
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
 
     @Test
     fun `add success false returns failed rejection`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(200, addBody(success = false))
 
@@ -214,6 +231,7 @@ class JitenSaveTest {
     @Test
     fun `sentence limit reached returns added false false true`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(
             200,
@@ -229,6 +247,7 @@ class JitenSaveTest {
     @Test
     fun `add 404 returns deck missing`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(404, """{}""")
 
@@ -240,6 +259,7 @@ class JitenSaveTest {
     @Test
     fun `add 500 returns failed`() = runBlocking {
         val session = repo.session()!!
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respond(500, """{}""")
 
@@ -249,23 +269,69 @@ class JitenSaveTest {
     }
 
     @Test
+    fun `inactive selected deck fails save before resolve or word post and refreshes flag`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""",
+        )
+
+        val outcome = saveWordToJiten(repo, session, identity, "食べる。")
+
+        assertEquals(JitenSaveOutcome.DeckMissing, outcome)
+        assertEquals(1, transport.calls.size)
+        assertTrue(transport.calls.single().url.endsWith("/srs/study-decks"))
+        assertTrue(noDeckWordPost())
+        assertEquals(false, prefs.jitenDeckIsActive)
+    }
+
+    @Test
+    fun `missing selected deck fails save before resolve or word post`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":5,"name":"Other","deckType":2,"isActive":true}]""",
+        )
+
+        val outcome = saveWordToJiten(repo, session, identity, "食べる。")
+
+        assertEquals(JitenSaveOutcome.DeckMissing, outcome)
+        assertEquals(1, transport.calls.size)
+        assertTrue(noDeckWordPost())
+        assertEquals(false, prefs.jitenDeckIsActive)
+    }
+
+    @Test
+    fun `study decks fetch failure fails save without word post`() = runBlocking {
+        val session = repo.session()!!
+        transport.respond(503, """{}""")
+
+        val outcome = saveWordToJiten(repo, session, identity, "食べる。")
+
+        assertEquals(JitenSaveOutcome.Failed, outcome)
+        assertEquals(1, transport.calls.size)
+        assertTrue(noDeckWordPost())
+    }
+
+    @Test
     fun `rotation during gated resolve fails and issues no add`() = runBlocking {
         val session = repo.session()!!
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
+        transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, resolvedBody(), gate) { entered.complete(Unit) }
 
         val job = async(Dispatchers.Default) {
             saveWordToJiten(repo, session, identity, null)
         }
         withTimeout(5_000) { entered.await() }
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, transport.calls.size)
         repo.disconnect()
         gate.complete(Unit)
 
         val outcome = withTimeout(5_000) { job.await() }
         assertTrue("expected Failed, got $outcome", outcome is JitenSaveOutcome.Failed)
-        assertEquals(1, transport.calls.size)
+        assertEquals(2, transport.calls.size)
         assertTrue(noDeckWordPost())
         assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))
     }
@@ -275,6 +341,7 @@ class JitenSaveTest {
         val session = repo.session()!!
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
+        transport.respond(200, activeDeckBody())
         transport.respond(200, resolvedBody())
         transport.respondDelayed(
             200,
@@ -287,7 +354,7 @@ class JitenSaveTest {
             saveWordToJiten(repo, session, identity, "食べる。")
         }
         withTimeout(5_000) { entered.await() }
-        assertEquals(2, transport.calls.size)
+        assertEquals(3, transport.calls.size)
 
         repo.connect("ak_B").getOrThrow()
         val newSession = repo.session()!!
