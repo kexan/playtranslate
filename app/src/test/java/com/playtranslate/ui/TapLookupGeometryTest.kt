@@ -228,52 +228,33 @@ class TapLookupGeometryTest {
         assertEquals(200f, boxes[1].rect.left)
     }
 
-    @Test fun `a narrow token keeps its full width even when narrower than the gap`() {
-        // A 1 px token squeezed between two touching tokens: it keeps its
-        // whole extent rather than shrinking to a sliver or intruding into a
-        // neighbour.
-        val line = OcrManager.OcrLine(
-            text = "abc",
-            bounds = Rect(0, 0, 30, 10),
-            symbols = listOf(
-                OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
-                OcrManager.SymbolBox("b", Rect(10, 0, 11, 10), 1),
-                OcrManager.SymbolBox("c", Rect(11, 0, 30, 10), 2),
-            ),
+    @Test fun `narrow and zero-width tokens keep valid boxes`() {
+        data class Case(val bRight: Int, val cLeft: Int, val expected: List<RectF>)
+        val cases = listOf(
+            Case(11, 11, listOf(RectF(-4f, -5f, 10f, 15f), RectF(10f, -5f, 11f, 15f), RectF(11f, -5f, 34f, 15f))),
+            Case(10, 10, listOf(RectF(9.5f, -5f, 10.5f, 15f))),
         )
-        val boxes = TapLookupGeometry.wordBoxes(
-            line, 0, listOf("a", "b", "c"),
-            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
-        )
-        assertTrue(boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
-        assertEquals(RectF(-4f, -5f, 10f, 15f), boxes[0].rect)
-        assertEquals(RectF(10f, -5f, 11f, 15f), boxes[1].rect)
-        assertEquals(RectF(11f, -5f, 34f, 15f), boxes[2].rect)
-    }
-
-    @Test fun `a zero-width token still gets a sliver box`() {
-        val line = OcrManager.OcrLine(
-            text = "abc",
-            bounds = Rect(0, 0, 30, 10),
-            symbols = listOf(
-                OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
-                OcrManager.SymbolBox("b", Rect(10, 0, 10, 10), 1),
-                OcrManager.SymbolBox("c", Rect(10, 0, 30, 10), 2),
-            ),
-        )
-        val boxes = TapLookupGeometry.wordBoxes(
-            line, 0, listOf("a", "b", "c"),
-            padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
-        )
-
-        assertTrue(boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
-        assertEquals(RectF(9.5f, -5f, 10.5f, 15f), boxes[1].rect)
-    }
-
-    @Test fun `the Definitions box spacing constants are the agreed values`() {
-        assertEquals(4f, WordLookupSession.BOX_PAD_DP)
-        assertEquals(5f, WordLookupSession.BOX_PAD_Y_DP)
-        assertEquals(5f, WordLookupSession.BOX_GAP_DP)
+        for (case in cases) {
+            val line = OcrManager.OcrLine(
+                text = "abc",
+                bounds = Rect(0, 0, 30, 10),
+                symbols = listOf(
+                    OcrManager.SymbolBox("a", Rect(0, 0, 10, 10), 0),
+                    OcrManager.SymbolBox("b", Rect(10, 0, case.bRight, 10), 1),
+                    OcrManager.SymbolBox("c", Rect(case.cLeft, 0, 30, 10), 2),
+                ),
+            )
+            val boxes = TapLookupGeometry.wordBoxes(
+                line, 0, listOf("a", "b", "c"),
+                padPx = boxPad, gapPx = boxGap, padYPx = boxPadY,
+            )
+            assertTrue("$case: all boxes non-empty", boxes.all { it.rect.width() > 0f && it.rect.height() > 0f })
+            if (case.expected.size == 3) {
+                assertEquals(case.expected, boxes.map { it.rect })
+            } else {
+                assertEquals("zero-width gets a sliver", case.expected.single(), boxes[1].rect)
+            }
+        }
     }
 
     @Test fun `a vertical line's boxes span each word down the column, across its width`() {

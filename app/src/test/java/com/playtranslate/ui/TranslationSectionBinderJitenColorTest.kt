@@ -121,14 +121,8 @@ class TranslationSectionBinderJitenColorTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    private fun assertColors(text: Spanned, expected: Map<IntRange, Int>) {
-        val spans = text.getSpans(0, text.length, JitenSourceColorSpan::class.java)
-        assertEquals("number of Jiten color spans", expected.size, spans.size)
-        val actual = spans.associate { span ->
-            (text.getSpanStart(span)..(text.getSpanEnd(span) - 1)) to span.foregroundColor
-        }
-        assertEquals(expected, actual)
-    }
+    private fun assertColors(text: Spanned, expected: Map<IntRange, Int>) =
+        assertColors("Jiten color spans", text, expected)
 
     @Test
     fun `Jiten colors paint source text, preserve furigana and word highlight, and clear`() {
@@ -190,6 +184,16 @@ class TranslationSectionBinderJitenColorTest {
         text = binder.tvOriginal.text as Spanned
         assertColors(text, mapOf(0..0 to JITEN_COLOR_DUE))
 
+        // Updating one range to null removes only that range's color.
+        binder.setJitenHighlights(mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_DUE))
+        binder.updateJitenHighlights(listOf(2..4), null)
+        assertColors(binder.tvOriginal.text as Spanned, mapOf(0..0 to JITEN_COLOR_NEW))
+        binder.updateJitenHighlights(listOf(2..4), JITEN_COLOR_LEARNING)
+        assertColors(
+            binder.tvOriginal.text as Spanned,
+            mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_LEARNING),
+        )
+
         binder.setJitenHighlights(emptyMap())
         text = binder.tvOriginal.text as Spanned
         assertTrue(text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty())
@@ -197,6 +201,16 @@ class TranslationSectionBinderJitenColorTest {
             "clearing colors leaves furigana intact",
             2, text.getSpans(0, text.length, FuriganaSpan::class.java).size,
         )
+
+        // A same-text bind keeps colors; a new source resets them.
+        binder.setJitenHighlights(mapOf(0..0 to JITEN_COLOR_NEW))
+        binder.bindSource(TextSegments.ofText(TEXT))
+        assertColors("same-text bind is a no-op", binder.tvOriginal.text as Spanned, mapOf(0..0 to JITEN_COLOR_NEW))
+        prefs.showFuriganaInline = false
+        binder.bindSource(TextSegments.ofText("犬が走る。"))
+        text = binder.tvOriginal.text as Spanned
+        assertEquals("犬が走る。", text.toString())
+        assertTrue(text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty())
     }
 
     @Test
@@ -226,77 +240,12 @@ class TranslationSectionBinderJitenColorTest {
         assertEquals("ruby stays half size", 20f, ruby.size, 0.01f)
     }
 
-    @Test
-    fun `binder paints only supplied state colors and clears all`() {
-        prefs.showFuriganaInline = false
-        binder.bindSource(TextSegments.ofText(TEXT))
-        val colors = mapOf(
-            0..0 to JITEN_COLOR_NEW,
-            2..4 to JITEN_COLOR_LEARNING,
-        )
-        binder.setJitenHighlights(colors)
-        assertColors(binder.tvOriginal.text as Spanned, colors)
-
-        binder.setJitenHighlights(emptyMap())
-        val text = binder.tvOriginal.text as Spanned
-        assertTrue(
-            "clearing removes every state color",
-            text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty(),
-        )
-    }
-
-    @Test
-    fun `updating a range with a null color removes only that range's color`() {
-        prefs.showFuriganaInline = false
-        binder.bindSource(TextSegments.ofText(TEXT))
-        binder.setJitenHighlights(
-            mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_DUE),
-        )
-
-        binder.updateJitenHighlights(listOf(2..4), null)
-        assertColors(
-            binder.tvOriginal.text as Spanned,
-            mapOf(0..0 to JITEN_COLOR_NEW),
-        )
-
-        binder.updateJitenHighlights(listOf(2..4), JITEN_COLOR_LEARNING)
-        assertColors(
-            binder.tvOriginal.text as Spanned,
-            mapOf(0..0 to JITEN_COLOR_NEW, 2..4 to JITEN_COLOR_LEARNING),
-        )
-    }
-
-    @Test
-    fun `binding new source clears Jiten colors while a same-text bind keeps them`() {
-        prefs.showFuriganaInline = false
-        binder.bindSource(TextSegments.ofText(TEXT))
-        binder.setJitenHighlights(mapOf(0..0 to JITEN_COLOR_NEW))
-        assertColors(
-            binder.tvOriginal.text as Spanned,
-            mapOf(0..0 to JITEN_COLOR_NEW),
-        )
-
-        binder.bindSource(TextSegments.ofText(TEXT))
-        assertEquals(TEXT, binder.tvOriginal.text.toString())
-        assertColors(
-            "same-text bind is a no-op",
-            binder.tvOriginal.text as Spanned,
-            mapOf(0..0 to JITEN_COLOR_NEW),
-        )
-
-        binder.bindSource(TextSegments.ofText("犬が走る。"))
-        val text = binder.tvOriginal.text as Spanned
-        assertEquals("犬が走る。", text.toString())
-        assertTrue(text.getSpans(0, text.length, JitenSourceColorSpan::class.java).isEmpty())
-    }
-
     private fun assertColors(message: String, text: Spanned, expected: Map<IntRange, Int>) {
         val spans = text.getSpans(0, text.length, JitenSourceColorSpan::class.java)
-        assertEquals("$message: number of Jiten color spans", expected.size, spans.size)
-        val actual = spans.associate { span ->
-            (text.getSpanStart(span)..(text.getSpanEnd(span) - 1)) to span.foregroundColor
-        }
-        assertEquals(message, expected, actual)
+        assertEquals("$message: count", expected.size, spans.size)
+        assertEquals(message, expected, spans.associate {
+            (text.getSpanStart(it)..(text.getSpanEnd(it) - 1)) to it.foregroundColor
+        })
     }
 
     private data class DrawnText(val text: String, val color: Int, val size: Float)

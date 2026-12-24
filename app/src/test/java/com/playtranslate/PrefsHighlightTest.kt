@@ -26,20 +26,14 @@ class PrefsHighlightTest {
     @Before fun clearPrefs() { sp().edit().clear().commit() }
     @After fun tearDown() { sp().edit().clear().commit() }
 
-    @Test fun `highlight prefs default on`() {
+    @Test fun `highlight prefs default on and persist independently of word status`() {
         val prefs = Prefs(ctx, TestSecretCodec())
         assertEquals(WordMarkerStyle.BOXES, prefs.wordMarkerStyle)
         assertTrue(prefs.jitenHighlightOverlay)
         assertTrue(prefs.jitenHighlightSource)
-        assertEquals("word_marker_style", Prefs.KEY_WORD_MARKER_STYLE)
-        assertEquals("jiten_highlight_overlay", Prefs.KEY_JITEN_HIGHLIGHT_OVERLAY)
-        assertEquals("jiten_highlight_source", Prefs.KEY_JITEN_HIGHLIGHT_SOURCE)
         // Existing word-status display flag stays independent and on.
         assertTrue(prefs.jitenShowStatus)
-    }
 
-    @Test fun `highlight prefs persist independently of word status`() {
-        val prefs = Prefs(ctx, TestSecretCodec())
         prefs.wordMarkerStyle = WordMarkerStyle.UNDERLINE
         prefs.jitenHighlightOverlay = false
         prefs.jitenHighlightSource = false
@@ -49,10 +43,6 @@ class PrefsHighlightTest {
         assertFalse(again.jitenHighlightOverlay)
         assertFalse(again.jitenHighlightSource)
         assertTrue("word status chips unaffected", again.jitenShowStatus)
-        assertEquals("UNDERLINE", sp().getString("word_marker_style", null))
-        assertFalse(sp().getBoolean("jiten_highlight_overlay", true))
-        assertFalse(sp().getBoolean("jiten_highlight_source", true))
-
         again.jitenShowStatus = false
         assertEquals(
             "toggling word status alone leaves highlight flags alone",

@@ -57,12 +57,18 @@ class AppearanceSettingsActivityTest {
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+    private fun stored() = Prefs(ctx, TestSecretCodec())
 
     private fun open(): AppearanceSettingsActivity {
         val controller = Robolectric.buildActivity(AppearanceSettingsActivity::class.java).setup()
         controllers += controller
         idle()
         return controller.get()
+    }
+
+    private fun reopen(): AppearanceSettingsActivity {
+        controllers.removeAt(controllers.lastIndex).pause().stop().destroy()
+        return open()
     }
 
     private fun allViews(root: View): List<View> =
@@ -80,138 +86,112 @@ class AppearanceSettingsActivityTest {
         return requireNotNull(current) { "no clickable row for $label" }
     }
 
+    private fun row(page: AppearanceSettingsActivity, id: Int): View = page.findViewById(id)
+    private fun toggle(page: AppearanceSettingsActivity, id: Int): MaterialSwitch =
+        row(page, id).findViewById(R.id.switchRowToggle)
+
+    private fun marker(page: AppearanceSettingsActivity, style: WordMarkerStyle): View =
+        clickableForLabel(
+            page,
+            ctx.getString(
+                if (style == WordMarkerStyle.BOXES) R.string.appearance_marker_boxes
+                else R.string.appearance_marker_underline,
+            ),
+        )
+
     @Test fun `highlight switches default on and boxes is the default marker style`() {
         val page = open()
-        val gameSwitch = page.findViewById<View>(R.id.rowHighlightGameScreen)
-            .findViewById<MaterialSwitch>(R.id.switchRowToggle)
-        val sourceSwitch = page.findViewById<View>(R.id.rowHighlightSourceText)
-            .findViewById<MaterialSwitch>(R.id.switchRowToggle)
-        assertTrue(gameSwitch.isChecked)
-        assertTrue(sourceSwitch.isChecked)
-
-        val boxes = clickableForLabel(page, ctx.getString(R.string.appearance_marker_boxes))
-        val underline = clickableForLabel(page, ctx.getString(R.string.appearance_marker_underline))
-        assertTrue("Boxes is the default style", boxes.isSelected)
-        assertFalse(underline.isSelected)
+        assertTrue(toggle(page, R.id.rowHighlightGameScreen).isChecked)
+        assertTrue(toggle(page, R.id.rowHighlightSourceText).isChecked)
+        assertTrue("Boxes is the default style", marker(page, WordMarkerStyle.BOXES).isSelected)
+        assertFalse(marker(page, WordMarkerStyle.UNDERLINE).isSelected)
     }
 
-    @Test fun `highlight switches persist immediately and render stored values on reopen`() {
+    @Test fun `highlight switches persist independently and render stored values on reopen`() {
         val page = open()
-        val gameRow = page.findViewById<View>(R.id.rowHighlightGameScreen)
-        val sourceRow = page.findViewById<View>(R.id.rowHighlightSourceText)
-        val gameSwitch = gameRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
-        val sourceSwitch = sourceRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
-
-        gameRow.performClick()
+        row(page, R.id.rowHighlightGameScreen).performClick()
         idle()
-        assertFalse(gameSwitch.isChecked)
-        assertFalse(Prefs(ctx, TestSecretCodec()).jitenHighlightOverlay)
-        assertTrue("source switch untouched", Prefs(ctx, TestSecretCodec()).jitenHighlightSource)
-        assertTrue("word status chips untouched", Prefs(ctx, TestSecretCodec()).jitenShowStatus)
+        assertFalse(toggle(page, R.id.rowHighlightGameScreen).isChecked)
+        assertFalse(stored().jitenHighlightOverlay)
+        assertTrue("source switch untouched", stored().jitenHighlightSource)
+        assertTrue("word status chips untouched", stored().jitenShowStatus)
 
-        sourceRow.performClick()
+        row(page, R.id.rowHighlightSourceText).performClick()
         idle()
-        assertFalse(sourceSwitch.isChecked)
-        assertFalse(Prefs(ctx, TestSecretCodec()).jitenHighlightSource)
+        assertFalse(toggle(page, R.id.rowHighlightSourceText).isChecked)
+        assertFalse(stored().jitenHighlightSource)
 
-        // Turn game highlight back on and reopen the page: both stored values
-        // render, so off is not just a local view state.
-        gameRow.performClick()
+        // Turn game highlight back on and reopen: both stored values render.
+        row(page, R.id.rowHighlightGameScreen).performClick()
         idle()
-        assertTrue(Prefs(ctx, TestSecretCodec()).jitenHighlightOverlay)
-        assertFalse(Prefs(ctx, TestSecretCodec()).jitenHighlightSource)
+        assertTrue(stored().jitenHighlightOverlay)
+        assertFalse(stored().jitenHighlightSource)
+        val reopened = reopen()
+        assertTrue(toggle(reopened, R.id.rowHighlightGameScreen).isChecked)
+        assertFalse(toggle(reopened, R.id.rowHighlightSourceText).isChecked)
 
-        controllers.removeAt(controllers.lastIndex).pause().stop().destroy()
-        val reopened = open()
-        assertTrue(
-            reopened.findViewById<View>(R.id.rowHighlightGameScreen)
-                .findViewById<MaterialSwitch>(R.id.switchRowToggle).isChecked,
-        )
-        assertFalse(
-            reopened.findViewById<View>(R.id.rowHighlightSourceText)
-                .findViewById<MaterialSwitch>(R.id.switchRowToggle).isChecked,
-        )
-    }
-
-    @Test fun `marker style tiles write pref and update selection without recreate`() {
-        val page = open()
-        val boxes = clickableForLabel(page, ctx.getString(R.string.appearance_marker_boxes))
-        val underline = clickableForLabel(page, ctx.getString(R.string.appearance_marker_underline))
+        // Marker tiles write the pref and update selection without recreate.
+        val boxes = marker(reopened, WordMarkerStyle.BOXES)
+        val underline = marker(reopened, WordMarkerStyle.UNDERLINE)
         assertTrue(boxes.isSelected)
-        assertFalse(underline.isSelected)
-
+        val controllersBefore = controllers.size
         underline.performClick()
         idle()
-        assertEquals(WordMarkerStyle.UNDERLINE, Prefs(ctx, TestSecretCodec()).wordMarkerStyle)
-        assertTrue(underline.isSelected)
-        assertFalse(boxes.isSelected)
-
+        assertEquals(WordMarkerStyle.UNDERLINE, stored().wordMarkerStyle)
+        assertTrue(underline.isSelected && !boxes.isSelected)
+        assertEquals("tile click does not recreate", controllersBefore, controllers.size)
         boxes.performClick()
         idle()
-        assertEquals(WordMarkerStyle.BOXES, Prefs(ctx, TestSecretCodec()).wordMarkerStyle)
-        assertTrue(boxes.isSelected)
-        assertFalse(underline.isSelected)
+        assertEquals(WordMarkerStyle.BOXES, stored().wordMarkerStyle)
+        assertTrue(boxes.isSelected && !underline.isSelected)
 
-        Prefs(ctx, TestSecretCodec()).wordMarkerStyle = WordMarkerStyle.UNDERLINE
-        controllers.removeAt(controllers.lastIndex).pause().stop().destroy()
-        val reopened = open()
-        assertTrue(clickableForLabel(reopened, ctx.getString(R.string.appearance_marker_underline)).isSelected)
-        assertFalse(clickableForLabel(reopened, ctx.getString(R.string.appearance_marker_boxes)).isSelected)
+        stored().wordMarkerStyle = WordMarkerStyle.UNDERLINE
+        val markerReopened = reopen()
+        assertTrue(marker(markerReopened, WordMarkerStyle.UNDERLINE).isSelected)
+        assertFalse(marker(markerReopened, WordMarkerStyle.BOXES).isSelected)
     }
 
     @Test fun `highlight switch rows expose one labeled checkable control to accessibility`() {
         val page = open()
-        data class RowSpec(val rowId: Int, val title: String)
         val rows = listOf(
-            RowSpec(R.id.rowHighlightGameScreen, ctx.getString(R.string.appearance_highlight_game_screen)),
-            RowSpec(R.id.rowHighlightSourceText, ctx.getString(R.string.appearance_highlight_source_text)),
+            R.id.rowHighlightGameScreen to ctx.getString(R.string.appearance_highlight_game_screen),
+            R.id.rowHighlightSourceText to ctx.getString(R.string.appearance_highlight_source_text),
         )
-
-        for (spec in rows) {
-            val row = page.findViewById<View>(spec.rowId)
-            val switch = row.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        for ((rowId, title) in rows) {
+            val row = row(page, rowId)
+            val switch = toggle(page, rowId)
             assertEquals(
                 "the visual switch is hidden so the row is the single control",
                 View.IMPORTANT_FOR_ACCESSIBILITY_NO,
                 switch.importantForAccessibility,
             )
             val node = row.createAccessibilityNodeInfo()
-            assertEquals(spec.title, node.contentDescription.toString())
-            assertTrue(node.isCheckable)
-            assertTrue(node.isChecked)
-            assertTrue(node.isClickable)
-            assertTrue(node.isEnabled)
+            assertEquals(title, node.contentDescription.toString())
+            assertTrue(node.isCheckable && node.isChecked && node.isClickable && node.isEnabled)
             assertTrue(
                 "row exposes a click action",
                 node.actionList.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK) ||
                     (node.actions and AccessibilityNodeInfo.ACTION_CLICK) != 0,
             )
         }
-
-        // Toggling via the row updates the node's checked state and enabled
-        // state follows the row/switch.
-        val gameRow = page.findViewById<View>(R.id.rowHighlightGameScreen)
-        val gameSwitch = gameRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        val gameRow = row(page, R.id.rowHighlightGameScreen)
+        val gameSwitch = toggle(page, R.id.rowHighlightGameScreen)
         gameRow.performClick()
         idle()
         assertFalse(gameSwitch.isChecked)
         val gameNode = gameRow.createAccessibilityNodeInfo()
-        assertTrue(gameNode.isCheckable)
-        assertFalse(gameNode.isChecked)
-        assertTrue(gameNode.isClickable)
-
+        assertTrue(gameNode.isCheckable && gameNode.isClickable && !gameNode.isChecked)
         gameSwitch.isEnabled = false
         assertFalse(gameRow.createAccessibilityNodeInfo().isEnabled)
         gameSwitch.isEnabled = true
         assertTrue(gameRow.createAccessibilityNodeInfo().isEnabled)
 
-        val sourceRow = page.findViewById<View>(R.id.rowHighlightSourceText)
-        val sourceSwitch = sourceRow.findViewById<MaterialSwitch>(R.id.switchRowToggle)
+        val sourceRow = row(page, R.id.rowHighlightSourceText)
+        val sourceSwitch = toggle(page, R.id.rowHighlightSourceText)
         sourceRow.performClick()
         idle()
         assertFalse(sourceSwitch.isChecked)
         assertFalse(sourceRow.createAccessibilityNodeInfo().isChecked)
-
         gameRow.performClick()
         idle()
         assertTrue(gameRow.createAccessibilityNodeInfo().isChecked)
@@ -225,17 +205,18 @@ class AppearanceSettingsActivityTest {
         assertEquals("three theme modes", 3, themePicker.childCount)
         assertEquals("every accent swatch", AccentColor.values().size, accentPicker.childCount)
 
-        val defaultTheme = Prefs(ctx, TestSecretCodec()).themeMode
-        val defaultAccent = Prefs(ctx, TestSecretCodec()).accent
-        clickableForLabel(page, ctx.getString(R.string.appearance_marker_underline)).performClick()
-        page.findViewById<View>(R.id.rowHighlightGameScreen).performClick()
+        val prefs = stored()
+        val defaultTheme = prefs.themeMode
+        val defaultAccent = prefs.accent
+        marker(page, WordMarkerStyle.UNDERLINE).performClick()
+        row(page, R.id.rowHighlightGameScreen).performClick()
         idle()
 
-        val stored = Prefs(ctx, TestSecretCodec())
-        assertEquals(WordMarkerStyle.UNDERLINE, stored.wordMarkerStyle)
-        assertFalse(stored.jitenHighlightOverlay)
-        assertEquals("theme unchanged", defaultTheme, stored.themeMode)
-        assertEquals("accent unchanged", defaultAccent, stored.accent)
+        val after = stored()
+        assertEquals(WordMarkerStyle.UNDERLINE, after.wordMarkerStyle)
+        assertFalse(after.jitenHighlightOverlay)
+        assertEquals("theme unchanged", defaultTheme, after.themeMode)
+        assertEquals("accent unchanged", defaultAccent, after.accent)
         assertEquals("theme picker intact", 3, themePicker.childCount)
         assertEquals("accent picker intact", AccentColor.values().size, accentPicker.childCount)
     }

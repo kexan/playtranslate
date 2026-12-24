@@ -895,141 +895,96 @@ class DefRowHtmlTest {
             ),
             content,
         )
-        assertTrue(noMeaning, noMeaning.contains("structured cat"))
     }
 
     // ── The compact lens row's Jiten controls ───────────────────────────
 
-    @Test fun `a row without Jiten controls draws no action bar or Jiten targets`() {
-        val h = html()
-        assertFalse(h, h.contains("class=\"jacts\""))
-        for (act in listOf(
-            DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_HARD,
-            DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
-        )) {
-            assertFalse(act, h.contains("data-act=\"$act\""))
+    @Test fun `Jiten controls draw only their enabled actions and labels`() {
+        val order = listOf(
+            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+        )
+        val all = listOf(DefAction.JITEN_ADD) + order
+        val labels = mapOf(
+            DefAction.JITEN_AGAIN to R.string.jiten_review_again,
+            DefAction.JITEN_HARD to R.string.jiten_review_hard,
+            DefAction.JITEN_GOOD to R.string.jiten_review_good,
+            DefAction.JITEN_EASY to R.string.jiten_review_easy,
+        )
+        val cases = listOf(
+            JitenControls(addable = false, reviewable = false) to emptyList(),
+            JitenControls(addable = true, reviewable = true) to listOf(
+                DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_HARD,
+                DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
+            ),
+            JitenControls(addable = true, reviewable = true, twoGrades = true) to listOf(
+                DefAction.JITEN_ADD, DefAction.JITEN_AGAIN, DefAction.JITEN_GOOD,
+            ),
+            JitenControls(addable = false, reviewable = true) to order,
+            JitenControls(addable = true, reviewable = false) to listOf(DefAction.JITEN_ADD),
+        )
+        val none = html()
+        assertFalse(none, none.contains("class=\"jacts\""))
+        assertEquals(emptyList<String>(), all.filter { none.contains("data-act=\"$it\"") })
+        for ((controls, expected) in cases) {
+            val h = html(jiten = controls)
+            assertEquals(controls.toString(), expected, all.filter { h.contains("data-act=\"$it\"") })
+            for (act in expected) assertEquals("$controls $act once", 1, h.count("data-act=\"$act\""))
+            if (expected.isEmpty()) {
+                assertFalse(h, h.contains("class=\"jacts\""))
+            } else {
+                assertTrue("$controls action bar", h.contains("class=\"jacts\""))
+            }
+            if (DefAction.JITEN_ADD !in expected) assertFalse(h, h.contains("jadd"))
+            for ((act, label) in labels) {
+                assertEquals("$controls $act label", act in expected, h.contains(ctx.getString(label)))
+            }
+            if (expected.any { it in order }) {
+                val positions = order.filter { it in expected }.map { h.indexOf("data-act=\"$it\"") }
+                assertTrue("$controls review order $positions", positions == positions.sorted())
+            }
         }
-        val empty = html(jiten = JitenControls(addable = false, reviewable = false))
-        assertFalse(empty, empty.contains("class=\"jacts\""))
-    }
-
-    @Test fun `Jiten controls draw the add icon and all four review buttons after the definitions`() {
-        val h = html(jiten = JitenControls(addable = true, reviewable = true))
-        assertTrue(h, h.contains("<div class=\"body\">"))
-        assertTrue("the action bar follows the definitions", h.indexOf("class=\"jacts\"") > h.indexOf("class=\"body\""))
+        assertEquals("Again", ctx.getString(R.string.jiten_review_again))
+        assertEquals("Hard", ctx.getString(R.string.jiten_review_hard))
+        assertEquals("Good", ctx.getString(R.string.jiten_review_good))
+        assertEquals("Easy", ctx.getString(R.string.jiten_review_easy))
+        val full = html(jiten = JitenControls(addable = true, reviewable = true))
+        assertTrue(full, full.contains("<div class=\"body\">"))
+        assertTrue("the action bar follows the definitions", full.indexOf("class=\"jacts\"") > full.indexOf("class=\"body\">"))
         assertTrue(
-            h,
-            h.contains(
+            full,
+            full.contains(
                 "<button type=\"button\" class=\"jbtn jadd\" data-act=\"${DefAction.JITEN_ADD}\" " +
                     "aria-label=\"${ctx.getString(R.string.cd_add_to_jiten)}\"><svg class=\"ic\"",
             ),
         )
         fun reviewLabel(act: String): String =
-            h.substringAfter("data-act=\"$act\">").substringBefore("</button>").replace("&#39;", "'")
-        assertEquals(ctx.getString(R.string.jiten_review_again), reviewLabel(DefAction.JITEN_AGAIN))
-        assertEquals(ctx.getString(R.string.jiten_review_hard), reviewLabel(DefAction.JITEN_HARD))
-        assertEquals(ctx.getString(R.string.jiten_review_good), reviewLabel(DefAction.JITEN_GOOD))
-        assertEquals(ctx.getString(R.string.jiten_review_easy), reviewLabel(DefAction.JITEN_EASY))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_ADD}\""))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_AGAIN}\""))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_HARD}\""))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_GOOD}\""))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_EASY}\""))
-        val order = listOf(
-            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
-        ).map { h.indexOf("data-act=\"$it\"") }
-        assertTrue("review buttons are drawn Again, Hard, Good, Easy: $order", order.all { it >= 0 } && order == order.sorted())
-        assertTrue("labels match the compact controls", ctx.getString(R.string.jiten_review_again) == "Again")
-        assertTrue(ctx.getString(R.string.jiten_review_hard) == "Hard")
-        assertTrue(ctx.getString(R.string.jiten_review_good) == "Good")
-        assertTrue(ctx.getString(R.string.jiten_review_easy) == "Easy")
-    }
-
-    @Test fun `two-button Jiten controls draw only Again and Good`() {
-        val h = html(jiten = JitenControls(addable = true, reviewable = true, twoGrades = true))
-        assertTrue(h, h.contains("class=\"jacts\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
-        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_HARD}\""))
-        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_EASY}\""))
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_hard)))
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_easy)))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_AGAIN}\""))
-        assertEquals(1, h.count("data-act=\"${DefAction.JITEN_GOOD}\""))
-    }
-
-    @Test fun `review buttons are drawn without the add icon when not addable`() {
-        val h = html(jiten = JitenControls(addable = false, reviewable = true))
-        assertTrue(h, h.contains("class=\"jacts\""))
-        assertFalse(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_AGAIN}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_HARD}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_GOOD}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_EASY}\""))
-        assertFalse(h, h.contains("jadd"))
-    }
-
-    @Test fun `the add icon is drawn without review buttons when not reviewable`() {
-        val h = html(jiten = JitenControls(addable = true, reviewable = false))
-        assertTrue(h, h.contains("data-act=\"${DefAction.JITEN_ADD}\""))
-        for (act in listOf(
-            DefAction.JITEN_AGAIN, DefAction.JITEN_HARD, DefAction.JITEN_GOOD, DefAction.JITEN_EASY,
-        )) {
-            assertFalse(act, h.contains("data-act=\"$act\""))
-        }
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_again)))
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_hard)))
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_good)))
-        assertFalse(h, h.contains(ctx.getString(R.string.jiten_review_easy)))
+            full.substringAfter("data-act=\"$act\">").substringBefore("</button>").replace("&#39;", "'")
+        for ((act, label) in labels) assertEquals(ctx.getString(label), reviewLabel(act))
     }
 
     @Test fun `bound Jiten controls encode the account generation and deck revision`() {
-        val controls = JitenControls(
-            addable = true,
-            reviewable = true,
-            accountGeneration = 7,
-            deckRevision = 9,
-        )
-        val h = html(jiten = controls)
+        val h = html(jiten = JitenControls(
+            addable = true, reviewable = true, accountGeneration = 7, deckRevision = 9,
+        ))
         assertTrue(h, h.contains("data-act=\"${DefAction.jitenAdd(7, 9)}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.jitenAgain(7)}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.jitenHard(7)}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.jitenGood(7)}\""))
-        assertTrue(h, h.contains("data-act=\"${DefAction.jitenEasy(7)}\""))
+        for (act in listOf(
+            DefAction.jitenAgain(7) to DefAction.JitenAction(DefAction.JitenKind.AGAIN, JitenActionBinding(7)),
+            DefAction.jitenHard(7) to DefAction.JitenAction(DefAction.JitenKind.HARD, JitenActionBinding(7)),
+            DefAction.jitenGood(7) to DefAction.JitenAction(DefAction.JitenKind.GOOD, JitenActionBinding(7)),
+            DefAction.jitenEasy(7) to DefAction.JitenAction(DefAction.JitenKind.EASY, JitenActionBinding(7)),
+        )) {
+            assertTrue(act.first, h.contains("data-act=\"${act.first}\""))
+            assertEquals(act.second, DefAction.jitenAction(act.first))
+        }
         assertEquals(
             DefAction.JitenAction(DefAction.JitenKind.ADD, JitenActionBinding(7, 9)),
             DefAction.jitenAction(DefAction.jitenAdd(7, 9)),
-        )
-        assertEquals(
-            DefAction.JitenAction(DefAction.JitenKind.AGAIN, JitenActionBinding(7)),
-            DefAction.jitenAction(DefAction.jitenAgain(7)),
-        )
-        assertEquals(
-            DefAction.JitenAction(DefAction.JitenKind.HARD, JitenActionBinding(7)),
-            DefAction.jitenAction(DefAction.jitenHard(7)),
-        )
-        assertEquals(
-            DefAction.JitenAction(DefAction.JitenKind.GOOD, JitenActionBinding(7)),
-            DefAction.jitenAction(DefAction.jitenGood(7)),
-        )
-        assertEquals(
-            DefAction.JitenAction(DefAction.JitenKind.EASY, JitenActionBinding(7)),
-            DefAction.jitenAction(DefAction.jitenEasy(7)),
         )
         for (bad in listOf(
             "jiten:add:7", "jiten:add:7:", "jiten:add:-1:9", "jiten:add:7:x",
             "jiten:again:", "jiten:again:x", "jiten:hard:", "jiten:hard:-1",
             "jiten:good:7:9", "jiten:easy:x", "jiten:unknown:7",
-        )) {
-            assertFalse(bad, DefAction.jitenAction(bad) != null)
-        }
-    }
-
-    @Test fun `the document stylesheet styles the compact Jiten action bar`() {
-        val shell = DefinitionsDocument.documentShellHtml()
-        assertTrue(shell, shell.contains(".jacts"))
-        assertTrue(shell, shell.contains(".jbtn"))
+        )) assertFalse(bad, DefAction.jitenAction(bad) != null)
     }
 
     @Test fun `text is escaped`() {

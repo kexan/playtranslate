@@ -73,15 +73,10 @@ class AppearanceViewModelTest {
         assertEquals(AccentColor.Violet, Prefs(ctx).accent)
     }
 
-    @Test fun `highlight options default on and boxes`() {
-        val vm = AppearanceViewModel(app)
-        assertEquals(WordMarkerStyle.BOXES, vm.state.value.wordMarkerStyle)
-        assertTrue(vm.state.value.jitenHighlightOverlay)
-        assertTrue(vm.state.value.jitenHighlightSource)
-    }
-
-    @Test fun `initial state reflects stored highlight prefs`() {
+    @Test fun `highlight prefs project into state, re-emit on change, and write through without theme changes`() = runBlocking {
         Prefs(ctx).apply {
+            themeMode = ThemeMode.DARK
+            accentName = AccentColor.Rose.name
             wordMarkerStyle = WordMarkerStyle.UNDERLINE
             jitenHighlightOverlay = false
             jitenHighlightSource = false
@@ -90,19 +85,24 @@ class AppearanceViewModelTest {
         assertEquals(WordMarkerStyle.UNDERLINE, vm.state.value.wordMarkerStyle)
         assertFalse(vm.state.value.jitenHighlightOverlay)
         assertFalse(vm.state.value.jitenHighlightSource)
-    }
 
-    @Test fun `highlight setters write through to prefs without touching theme or accent`() {
         Prefs(ctx).apply {
-            themeMode = ThemeMode.DARK
-            accentName = AccentColor.Rose.name
+            wordMarkerStyle = WordMarkerStyle.BOXES
+            jitenHighlightOverlay = true
+            jitenHighlightSource = true
         }
-        val vm = AppearanceViewModel(app)
+        val emitted = withTimeout(2_000) {
+            vm.state.first {
+                it.wordMarkerStyle == WordMarkerStyle.BOXES &&
+                    it.jitenHighlightOverlay &&
+                    it.jitenHighlightSource
+            }
+        }
+        assertEquals(WordMarkerStyle.BOXES, emitted.wordMarkerStyle)
+
         vm.setWordMarkerStyle(WordMarkerStyle.UNDERLINE)
         vm.setJitenHighlightOverlay(false)
         vm.setJitenHighlightSource(false)
-
-        // Read back through a fresh Prefs to confirm persistence.
         Prefs(ctx).apply {
             assertEquals(WordMarkerStyle.UNDERLINE, wordMarkerStyle)
             assertFalse(jitenHighlightOverlay)
@@ -111,22 +111,6 @@ class AppearanceViewModelTest {
             assertEquals("accent untouched", AccentColor.Rose, accent)
             assertTrue("word status display untouched", jitenShowStatus)
         }
-    }
-
-    @Test fun `state re-emits when highlight prefs change`() = runBlocking {
-        val vm = AppearanceViewModel(app)
-        vm.setWordMarkerStyle(WordMarkerStyle.UNDERLINE)
-        vm.setJitenHighlightOverlay(false)
-        vm.setJitenHighlightSource(false)
-        val state = withTimeout(2_000) {
-            vm.state.first {
-                it.wordMarkerStyle == WordMarkerStyle.UNDERLINE &&
-                    !it.jitenHighlightOverlay &&
-                    !it.jitenHighlightSource
-            }
-        }
-        assertEquals(WordMarkerStyle.UNDERLINE, state.wordMarkerStyle)
-        assertFalse(state.jitenHighlightOverlay)
-        assertFalse(state.jitenHighlightSource)
+        Unit
     }
 }

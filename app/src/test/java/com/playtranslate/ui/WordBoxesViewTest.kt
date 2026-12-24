@@ -39,6 +39,9 @@ class WordBoxesViewTest {
     private val density = ctx.resources.displayMetrics.density
     private val accent = ctx.themeColor(R.attr.ptAccent)
 
+    private val styles = WordMarkerStyle.entries
+    private fun viewFor(style: WordMarkerStyle) = if (style == WordMarkerStyle.BOXES) view else underlined
+
     private fun word(left: Float, surface: String) =
         TapLookupGeometry.WordBox(0, 0, 0, surface, RectF(left, 100f, left + 100f, 160f))
 
@@ -61,50 +64,69 @@ class WordBoxesViewTest {
     private fun verticalUnderlineX(right: Float): Int =
         floor(right - WordBoxesView.UNDERLINE_OFFSET_DP * density).toInt()
 
-    /** The drawn pixel on the top edge of the box starting at [left], at its
-     *  middle, away from the rounded corners. */
-    private fun edgePixel(target: WordBoxesView, left: Int): Int =
-        pixel(target, left + 50, 100)
+    /** The drawn pixel marking the box starting at [left]: its top edge for
+     *  boxes or its bottom underline for underlines, away from the corners. */
+    private fun markerPixel(style: WordMarkerStyle, left: Int): Int =
+        if (style == WordMarkerStyle.BOXES) pixel(view, left + 50, 100)
+        else pixel(underlined, left + 50, horizontalUnderlineY(160f))
 
-    private fun edgeAlpha(target: WordBoxesView, left: Int): Int =
-        Color.alpha(edgePixel(target, left))
-
-    /** The drawn pixel on the bottom underline of the box starting at
-     *  [left], at its middle, away from the rounded ends. */
-    private fun underlinePixel(target: WordBoxesView, left: Int): Int =
-        pixel(target, left + 50, horizontalUnderlineY(160f))
-
-    private fun underlineAlpha(target: WordBoxesView, left: Int): Int =
-        Color.alpha(underlinePixel(target, left))
+    private fun markerAlpha(target: WordBoxesView, style: WordMarkerStyle, left: Int): Int =
+        Color.alpha(
+            if (style == WordMarkerStyle.BOXES) pixel(target, left + 50, 100)
+            else pixel(target, left + 50, horizontalUnderlineY(160f)),
+        )
 
     private fun assertColor(expected: Int, pixel: Int) {
         assertEquals(expected, Color.rgb(Color.red(pixel), Color.green(pixel), Color.blue(pixel)))
     }
 
-    // ── boxes (default) ──────────────────────────────────────────────────
-
-    @Test fun `boxes style draws outlines only for colored boxes and setOutlined restricts them`() {
+    @Test fun `markers draw only for colored boxes and setOutlined restricts them`() {
         val red = Color.rgb(250, 10, 20)
         val blue = Color.rgb(10, 20, 250)
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        assertEquals("no highlight color means no box", 0, edgeAlpha(view, 100))
-        assertEquals("no highlight color means no box", 0, edgeAlpha(view, 400))
+        for (style in styles) {
+            val target = viewFor(style)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            assertEquals("$style: no highlight color means no marker", 0, markerAlpha(target, style, 100))
+            assertEquals("$style: no highlight color means no marker", 0, markerAlpha(target, style, 400))
 
-        view.setHighlights(mapOf(0 to red, 1 to blue))
-        assertTrue(edgeAlpha(view, 100) > 0)
-        assertTrue(edgeAlpha(view, 400) > 0)
+            target.setHighlights(mapOf(0 to red, 1 to blue))
+            assertTrue("$style", markerAlpha(target, style, 100) > 0)
+            assertTrue("$style", markerAlpha(target, style, 400) > 0)
 
-        view.setOutlined(setOf(1))
-        assertEquals("the other word's box is hidden", 0, edgeAlpha(view, 100))
-        assertTrue("the named word keeps its own", edgeAlpha(view, 400) > 0)
-        assertEquals(listOf("world"), view.outlinedBoxes.map { it.surface })
+            target.setOutlined(setOf(1))
+            assertEquals("$style: the other word's marker is hidden", 0, markerAlpha(target, style, 100))
+            assertTrue("$style: the named word keeps its own", markerAlpha(target, style, 400) > 0)
+            assertEquals(listOf("world"), target.outlinedBoxes.map { it.surface })
 
-        view.setOutlined(null)
-        assertTrue(edgeAlpha(view, 100) > 0)
-        assertTrue(edgeAlpha(view, 400) > 0)
+            target.setOutlined(null)
+            assertTrue(markerAlpha(target, style, 100) > 0)
+            assertTrue(markerAlpha(target, style, 400) > 0)
+        }
     }
 
-    @Test fun `boxes style strokes the box frame and leaves its middle clear`() {
+    @Test fun `markers use each box's own color and setBoxes clears them`() {
+        val red = Color.rgb(250, 10, 20)
+        val blue = Color.rgb(10, 20, 250)
+        for (style in styles) {
+            val target = viewFor(style)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            target.setHighlights(mapOf(0 to red, 1 to blue))
+
+            assertColor(red, markerPixel(style, 100))
+            assertColor(blue, markerPixel(style, 400))
+
+            target.setOutlined(setOf(1))
+            assertEquals("$style: hidden marker hides with its highlight", 0, markerAlpha(target, style, 100))
+            assertColor(blue, markerPixel(style, 400))
+
+            target.setOutlined(null)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            assertEquals("$style: setBoxes clears highlights", 0, markerAlpha(target, style, 100))
+            assertEquals("$style: setBoxes clears highlights", 0, markerAlpha(target, style, 400))
+        }
+    }
+
+    @Test fun `box style strokes the frame while underline sits on the bottom edge and neither fills the middle`() {
         view.setBoxes(listOf(word(100f, "hello")))
         view.setHighlights(mapOf(0 to Color.RED))
         val bmp = render(view)
@@ -112,39 +134,29 @@ class WordBoxesViewTest {
         assertTrue("the left edge is stroked", Color.alpha(bmp.getPixel(100, 130)) > 0)
         assertEquals("the top is not an underline", 0, Color.alpha(bmp.getPixel(150, horizontalUnderlineY(100f))))
         assertEquals("the middle of the box is clear", 0, Color.alpha(bmp.getPixel(150, 130)))
+
+        underlined.setBoxes(listOf(word(100f, "hello")))
+        underlined.setHighlights(mapOf(0 to Color.RED))
+        val line = render(underlined)
+        val y = horizontalUnderlineY(160f)
+        assertTrue("the underline is drawn", Color.alpha(line.getPixel(150, y)) > 0)
+        assertEquals("the top edge is not stroked", 0, Color.alpha(line.getPixel(150, 100)))
+        assertEquals("the left edge is not stroked", 0, Color.alpha(line.getPixel(100, 130)))
+        assertEquals("the middle of the box is clear", 0, Color.alpha(line.getPixel(150, 130)))
     }
 
-    @Test fun `boxes style uses each box's own color and setBoxes clears them`() {
-        val red = Color.rgb(250, 10, 20)
-        val blue = Color.rgb(10, 20, 250)
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(mapOf(0 to red, 1 to blue))
-
-        assertColor(red, edgePixel(view, 100))
-        assertColor(blue, edgePixel(view, 400))
-
-        view.setOutlined(setOf(1))
-        assertEquals("the hidden box's highlight is hidden with it", 0, edgeAlpha(view, 100))
-        assertColor(blue, edgePixel(view, 400))
-
-        view.setOutlined(null)
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        assertEquals("setBoxes clears highlights to no box", 0, edgeAlpha(view, 100))
-        assertEquals(0, edgeAlpha(view, 400))
-    }
-
-    @Test fun `boxes style highlight leaves hidden outlines hidden and spotlights the active box`() {
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(mapOf(0 to Color.RED, 1 to Color.BLUE))
-        view.setOutlined(setOf(1))
-
-        view.setHighlight(1)
-
-        // The scrim dims the game over the other word; its edge carries the
-        // scrim's black, not the highlight stroke.
+    @Test fun `highlight leaves hidden markers hidden and spotlights the active box in either style`() {
         val scrim = WordBoxesView.SPOTLIGHT_SCRIM_ALPHA
-        assertEquals("only the scrim over the hidden outline", scrim, edgeAlpha(view, 100))
-        assertTrue("the highlighted word's stroke over the scrim", edgeAlpha(view, 400) > scrim)
+        for (style in styles) {
+            val target = viewFor(style)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            target.setHighlights(mapOf(0 to Color.RED, 1 to Color.BLUE))
+            target.setOutlined(setOf(1))
+            target.setHighlight(1)
+
+            assertEquals("$style: only the scrim over the hidden marker", scrim, markerAlpha(target, style, 100))
+            assertTrue("$style: lit marker over the scrim", markerAlpha(target, style, 400) > scrim)
+        }
         val bmp = render(view)
         assertEquals("the spotlight leaves the word's interior clear", 0, Color.alpha(bmp.getPixel(450, 130)))
         assertEquals("outside the spotlight is dimmed", scrim, Color.alpha(bmp.getPixel(50, 50)))
@@ -156,122 +168,42 @@ class WordBoxesViewTest {
         assertTrue("the box glow lies over the scrim outside the box", glowOverScrim)
     }
 
-    @Test fun `fallback palette draws the accent marker for every box in boxes style and setOutlined still restricts it`() {
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(emptyMap(), paletteActive = false)
+    @Test fun `fallback palette draws the accent marker for every box and setOutlined restricts it`() {
+        for (style in styles) {
+            val target = viewFor(style)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            target.setHighlights(emptyMap(), paletteActive = false)
 
-        assertColor(accent, edgePixel(view, 100))
-        assertColor(accent, edgePixel(view, 400))
+            assertColor(accent, markerPixel(style, 100))
+            assertColor(accent, markerPixel(style, 400))
 
-        view.setOutlined(setOf(1))
-        assertEquals("the other word's fallback marker is hidden", 0, edgeAlpha(view, 100))
-        assertColor(accent, edgePixel(view, 400))
+            target.setOutlined(setOf(1))
+            assertEquals("$style: hidden fallback marker", 0, markerAlpha(target, style, 100))
+            assertColor(accent, markerPixel(style, 400))
+
+            target.setHighlight(1)
+            val scrim = WordBoxesView.SPOTLIGHT_SCRIM_ALPHA
+            assertEquals("$style: hidden fallback marker is only dimmed", scrim, markerAlpha(target, style, 100))
+            assertTrue("$style: lit fallback marker draws over the scrim", markerAlpha(target, style, 400) > scrim)
+        }
     }
 
-    @Test fun `fallback palette draws the accent marker for every box in underline style`() {
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        underlined.setHighlights(emptyMap(), paletteActive = false)
-
-        assertColor(accent, underlinePixel(underlined, 100))
-        assertColor(accent, underlinePixel(underlined, 400))
-    }
-
-    @Test fun `active palette with neutral colors draws no marker in either style`() {
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(emptyMap(), paletteActive = true)
-        assertEquals(0, edgeAlpha(view, 100))
-        assertEquals(0, edgeAlpha(view, 400))
-
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        underlined.setHighlights(emptyMap(), paletteActive = true)
-        assertEquals(0, underlineAlpha(underlined, 100))
-        assertEquals(0, underlineAlpha(underlined, 400))
-    }
-
-    @Test fun `active palette draws only the colored boxes`() {
+    @Test fun `active palette draws only colored boxes and active neutral draws nothing`() {
         val red = Color.rgb(250, 10, 20)
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(mapOf(0 to red), paletteActive = true)
+        for (style in styles) {
+            val target = viewFor(style)
+            target.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
+            target.setHighlights(emptyMap(), paletteActive = true)
+            assertEquals("$style: neutral active draws nothing", 0, markerAlpha(target, style, 100))
+            assertEquals("$style: neutral active draws nothing", 0, markerAlpha(target, style, 400))
 
-        assertColor(red, edgePixel(view, 100))
-        assertEquals("an unstyled neutral box draws nothing", 0, edgeAlpha(view, 400))
+            target.setHighlights(mapOf(0 to red), paletteActive = true)
+            assertColor(red, markerPixel(style, 100))
+            assertEquals("$style: unstyled neutral box draws nothing", 0, markerAlpha(target, style, 400))
+        }
     }
 
-    @Test fun `fallback palette keeps the spotlight and glow working on a box`() {
-        view.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        view.setHighlights(emptyMap(), paletteActive = false)
-        view.setOutlined(setOf(1))
-        view.setHighlight(1)
-
-        val scrim = WordBoxesView.SPOTLIGHT_SCRIM_ALPHA
-        assertEquals("the hidden fallback marker is only dimmed", scrim, edgeAlpha(view, 100))
-        assertTrue("the lit fallback marker draws over the scrim", edgeAlpha(view, 400) > scrim)
-    }
-
-    // ── underline ────────────────────────────────────────────────────────
-
-    @Test fun `underline style draws underlines only for colored boxes and setOutlined restricts them`() {
-        val red = Color.rgb(250, 10, 20)
-        val blue = Color.rgb(10, 20, 250)
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        assertEquals("no highlight color means no underline", 0, underlineAlpha(underlined, 100))
-        assertEquals("no highlight color means no underline", 0, underlineAlpha(underlined, 400))
-
-        underlined.setHighlights(mapOf(0 to red, 1 to blue))
-        assertTrue(underlineAlpha(underlined, 100) > 0)
-        assertTrue(underlineAlpha(underlined, 400) > 0)
-
-        underlined.setOutlined(setOf(1))
-        assertEquals("the other word's underline is hidden", 0, underlineAlpha(underlined, 100))
-        assertTrue("the named word keeps its own", underlineAlpha(underlined, 400) > 0)
-        assertEquals(listOf("world"), underlined.outlinedBoxes.map { it.surface })
-
-        underlined.setOutlined(null)
-        assertTrue(underlineAlpha(underlined, 100) > 0)
-        assertTrue(underlineAlpha(underlined, 400) > 0)
-    }
-
-    @Test fun `underline style draws at the bottom edge, not around the box frame`() {
-        underlined.setBoxes(listOf(word(100f, "hello")))
-        underlined.setHighlights(mapOf(0 to Color.RED))
-        val bmp = render(underlined)
-        val y = horizontalUnderlineY(160f)
-        assertTrue("the underline is drawn", Color.alpha(bmp.getPixel(150, y)) > 0)
-        assertEquals("the top edge is not stroked", 0, Color.alpha(bmp.getPixel(150, 100)))
-        assertEquals("the left edge is not stroked", 0, Color.alpha(bmp.getPixel(100, 130)))
-        assertEquals("the middle of the box is clear", 0, Color.alpha(bmp.getPixel(150, 130)))
-    }
-
-    @Test fun `underline style uses each box's own color and setBoxes clears them`() {
-        val red = Color.rgb(250, 10, 20)
-        val blue = Color.rgb(10, 20, 250)
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        underlined.setHighlights(mapOf(0 to red, 1 to blue))
-
-        assertColor(red, underlinePixel(underlined, 100))
-        assertColor(blue, underlinePixel(underlined, 400))
-
-        underlined.setOutlined(setOf(1))
-        assertEquals("the hidden box's highlight is hidden with it", 0, underlineAlpha(underlined, 100))
-        assertColor(blue, underlinePixel(underlined, 400))
-
-        underlined.setOutlined(null)
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        assertEquals("setBoxes clears highlights to no underline", 0, underlineAlpha(underlined, 100))
-        assertEquals(0, underlineAlpha(underlined, 400))
-    }
-
-    @Test fun `underline style highlight leaves hidden underlines hidden`() {
-        underlined.setBoxes(listOf(word(100f, "hello"), word(400f, "world")))
-        underlined.setHighlights(mapOf(0 to Color.RED, 1 to Color.BLUE))
-        underlined.setOutlined(setOf(1))
-
-        underlined.setHighlight(1)
-
-        val scrim = WordBoxesView.SPOTLIGHT_SCRIM_ALPHA
-        assertEquals("only the scrim over the hidden underline", scrim, underlineAlpha(underlined, 100))
-        assertTrue("the highlighted word's underline over the scrim", underlineAlpha(underlined, 400) > scrim)
-    }
+    // ── underline geometry ───────────────────────────────────────────────
 
     @Test fun `a narrow or short token still draws an underline`() {
         underlined.setBoxes(listOf(

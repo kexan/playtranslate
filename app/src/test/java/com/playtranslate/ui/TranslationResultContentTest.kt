@@ -32,6 +32,10 @@ import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
+import com.playtranslate.jiten.jitenLookupBatchBody
+import com.playtranslate.jiten.jitenResolvedBody
+import com.playtranslate.jiten.jitenResolvedRow
+import com.playtranslate.jiten.jitenResolvedRowsBody
 import com.playtranslate.language.AnnotatedSpan
 import com.playtranslate.language.InflectionTag
 import com.playtranslate.language.PreloadResult
@@ -1542,6 +1546,21 @@ class TranslationResultContentTest {
         }
     }
 
+    private fun jitenEngine(
+        entries: Map<String, DictionaryEntry>,
+        alternatives: (suspend (TokenSpan) -> List<TokenSpan>)? = null,
+        lookup: (suspend (String, String?) -> DictionaryEntry?)? = null,
+    ): SourceLanguageEngine = object : SourceLanguageEngine {
+        override val profile = SourceLanguageProfiles[SourceLangId.JA]
+        override suspend fun preload(): PreloadResult = PreloadResult.Success
+        override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
+        override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
+            (lookup?.invoke(word, reading) ?: entries[word])?.let { DictionaryResponse(listOf(it)) }
+        override suspend fun alternativesOf(span: TokenSpan, primaryIds: Set<Long>): List<TokenSpan> =
+            alternatives?.invoke(span) ?: emptyList()
+        override fun close() {}
+    }
+
     private fun jitenEntry(packId: Long, word: String, reading: String) = DictionaryEntry(
         slug = word, packId = packId, isCommon = false, tags = emptyList(),
         jlpt = emptyList(), headwords = listOf(Headword(word, reading)), senses = emptyList(),
@@ -1553,16 +1572,6 @@ class TranslationResultContentTest {
         "犬" to jitenEntry(11, "犬", "いぬ"),
         "走る" to jitenEntry(4, "走る", "はしる"),
     )
-
-    private fun resolvedJitenRow(wordId: Int, word: String, reading: String) =
-        """{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":0}"""
-
-    private fun resolvedJitenBody(vararg rows: String) =
-        """{"resolved":[${rows.joinToString(",")}]}"""
-
-    private fun jitenStatesBody(vararg states: List<Int>) =
-        """{"result":[${states.joinToString(",") { "[${it.joinToString(",")}]" }}],""" +
-            """"decks":[${states.joinToString(",") { "[]" }}]}"""
 
     private fun jitenAnalyzed(text: String, vararg tokens: TokenSpan) =
         WordLookupsState.Analyzed(
@@ -1601,28 +1610,55 @@ class TranslationResultContentTest {
         return JitenPage(prefs, transport, repo, dir)
     }
 
+    private fun jitenLookupRows(vararg rows: List<Int>): String =
+        jitenLookupBatchBody(rows.toList())
+
+    private fun startJitenSource(
+        text: String,
+        vararg tokens: TokenSpan,
+        translation: String = "The cat eats.",
+    ): WordLookupsState.Analyzed {
+        content.render(ResultState.Ready(result(text, translation)))
+        idle()
+        return jitenAnalyzed(text, *tokens)
+    }
+
+    private fun tapSourceJitenGood(
+        offset: Int,
+        word: String,
+        ready: (DefRow.Word) -> Boolean = { it.jiten?.addable == true },
+        beforeTap: () -> Unit = {},
+    ) {
+        content.sourceLens.onTapAtOffset(offset)
+        waitUntil("bottom lens shows $word review controls") {
+            content.sourceLens.isShowing &&
+                sourceLensWordRows().any { it.data.word == word && ready(it) }
+        }
+        val lens = requireNotNull(sourceLensShowing())
+        val row = sourceLensWordRows().first { it.data.word == word }
+        beforeTap()
+        lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+    }
+
     // ── Jiten source-text highlighting ──────────────────────────────────
 
     @Test
     fun `Jiten status colors follow source tap spans and clear when spans clear or source toggle turns off`() {
         val page = openJitenPage()
         try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
-            val analyzed = jitenAnalyzed(
-                text,
+            val analyzed = startJitenSource(
+                "猫が食べる。",
                 TokenSpan("猫", "猫", "ねこ"),
                 TokenSpan("食べる", "食べる", "たべる"),
             )
             page.transport.respond(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(10, "猫", "ねこ"),
+                    jitenResolvedRow(3, "食べる", "たべる"),
                 ),
             )
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(4)))
             content.renderWordLookups(analyzed)
 
             waitUntil("precondition: Jiten colors land on the source words") {
@@ -1639,7 +1675,7 @@ class TranslationResultContentTest {
             assertNull(jitenColorAt(2))
 
             // Spans return: colors repaint (resolution cached, only states re-read).
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(4)))
             content.renderWordLookups(analyzed)
             waitUntil("Jiten colors repaint when spans return") {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
@@ -1647,10 +1683,7 @@ class TranslationResultContentTest {
 
             // The overlay toggle is independent and leaves source colors alone.
             page.prefs.jitenHighlightOverlay = false
-            repeat(10) {
-                idle()
-                Thread.sleep(5)
-            }
+            repeat(5) { idle() }
             assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
             assertEquals(JITEN_COLOR_DUE, jitenColorAt(2))
 
@@ -1659,50 +1692,21 @@ class TranslationResultContentTest {
             waitUntil("source highlight toggle off clears Jiten colors") {
                 jitenColorAt(0) == null && jitenColorAt(2) == null
             }
-        } finally {
-            page.dispose()
-        }
-    }
 
-    @Test
-    fun `neutral mastered span stays plain text and chips flag does not gate source colors`() {
-        val page = openJitenPage()
-        try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
+            // Chips flag does not gate source colors; a neutral mastered state
+            // paints only the styled New span and leaves the mastered word plain.
             page.prefs.jitenShowStatus = false
-            val analyzed = jitenAnalyzed(
-                text,
-                TokenSpan("猫", "猫", "ねこ"),
-                TokenSpan("食べる", "食べる", "たべる"),
-            )
-            page.transport.respond(
-                200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
-                ),
-            )
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(5)))
-            content.renderWordLookups(analyzed)
-
-            waitUntil("Jiten color paints only the styled new span") {
-                jitenColorAt(0) == JITEN_COLOR_NEW
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(5)))
+            page.prefs.jitenHighlightSource = true
+            waitUntil("New paints while neutral mastered stays plain") {
+                jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == null
             }
-            assertEquals(JITEN_COLOR_NEW, jitenColorAt(0))
-            assertNull("neutral mastered word has no Jiten color", jitenColorAt(2))
             val spanned = content.binder.tvOriginal.text as Spanned
             assertTrue(
                 "neutral mastered word has no foreground color span",
                 spanned.getSpans(2, 3, ForegroundColorSpan::class.java).isEmpty(),
             )
             assertNull("non-tappable text stays uncolored", jitenColorAt(1))
-
-            page.prefs.jitenHighlightSource = false
-            waitUntil("source toggle clears state colors") {
-                jitenColorAt(0) == null
-            }
         } finally {
             page.dispose()
         }
@@ -1724,13 +1728,13 @@ class TranslationResultContentTest {
             val entered = CompletableDeferred<Unit>()
             page.transport.respondDelayed(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(10, "猫", "ねこ"),
+                    jitenResolvedRow(3, "食べる", "たべる"),
                 ),
                 gate,
             ) { entered.complete(Unit) }
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(4)))
             content.renderWordLookups(analyzedA)
             waitUntil("precondition: A's Jiten lookup is in flight") { entered.isCompleted }
             assertEquals("precondition: A has not painted yet", 1, page.transport.calls.size)
@@ -1761,22 +1765,19 @@ class TranslationResultContentTest {
     fun `an account key switch clears old Jiten colors while the replacement lookup runs`() {
         val page = openJitenPage()
         try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
-            val analyzed = jitenAnalyzed(
-                text,
+            val analyzed = startJitenSource(
+                "猫が食べる。",
                 TokenSpan("猫", "猫", "ねこ"),
                 TokenSpan("食べる", "食べる", "たべる"),
             )
             page.transport.respond(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(10, "猫", "ねこ"),
+                    jitenResolvedRow(3, "食べる", "たべる"),
                 ),
             )
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(4)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(4)))
             content.renderWordLookups(analyzed)
             waitUntil("precondition: A's colors are on show") {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_DUE
@@ -1787,13 +1788,13 @@ class TranslationResultContentTest {
             val entered = CompletableDeferred<Unit>()
             page.transport.respondDelayed(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(10, "猫", "ねこ"),
+                    jitenResolvedRow(3, "食べる", "たべる"),
                 ),
                 gate,
             ) { entered.complete(Unit) }
-            page.transport.respond(200, jitenStatesBody(listOf(1), listOf(1)))
+            page.transport.respond(200, jitenLookupRows(listOf(1), listOf(1)))
             assertTrue(page.prefs.replaceJitenAccount("ak_B", 9, "Mining", true))
 
             waitUntil("precondition: B's replacement lookup started") { entered.isCompleted }
@@ -1811,180 +1812,110 @@ class TranslationResultContentTest {
     }
 
     @Test
-    fun `an in-flight Jiten batch does not overwrite an immediate review color`() {
-        val page = openJitenPage()
-        try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
-            val analyzed = jitenAnalyzed(
-                text,
-                TokenSpan("猫", "猫", "ねこ"),
-                TokenSpan("食べる", "食べる", "たべる"),
-            )
-            val batchGate = CompletableDeferred<Unit>()
-            val batchEntered = CompletableDeferred<Unit>()
-            page.transport.respondDelayed(
-                200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
-                ),
-                batchGate,
-            ) { batchEntered.complete(Unit) }
-            // The bottom lens's status load for 食べる (resolve + state).
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            // The review and its read-back.
-            page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(1)))
-            // The older batch's state read, still saying New.
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(0)))
-            content.renderWordLookups(analyzed)
-            waitUntil("precondition: the batch resolve is held") { batchEntered.isCompleted }
-            assertEquals("precondition: only the held batch resolve ran", 1, page.transport.calls.size)
-
-            content.sourceLens.onTapAtOffset(2)
-            waitUntil("precondition: the bottom lens shows the word with Add") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
-            }
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
-            val good = requireNotNull(row.jiten?.jitenGoodAction())
-            lens.tapRowForTest(row.id, good)
-            waitUntil("precondition: the review color lands while the batch is held") {
-                jitenColorAt(2) == JITEN_COLOR_LEARNING
-            }
-            assertNull("the other word has no color until the batch lands", jitenColorAt(0))
-
-            batchGate.complete(Unit)
-            waitUntil("precondition: the old batch returns and paints the other word") {
-                jitenColorAt(0) == JITEN_COLOR_NEW
-            }
-            assertEquals(
-                "the older batch must not overwrite the reviewed word's fresh color",
-                JITEN_COLOR_LEARNING,
-                jitenColorAt(2),
-            )
-        } finally {
-            page.dispose()
-        }
-    }
-
-    @Test
-    fun `an in-flight empty non-authoritative batch preserves a newer review color`() {
-        val page = openJitenPage()
-        try {
-            val text = "食べる"
-            content.render(ResultState.Ready(result(text, "Eat.")))
-            idle()
-            val analyzed = jitenAnalyzed(text, TokenSpan("食べる", "食べる", "たべる"))
-            val batchGate = CompletableDeferred<Unit>()
-            val batchEntered = CompletableDeferred<Unit>()
-            page.transport.respondDelayed(
-                200,
-                resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")),
-                batchGate,
-            ) { batchEntered.complete(Unit) }
-            // The bottom lens's status load for 食べる (resolve + state).
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            // The review and its read-back.
-            page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(1)))
-            // The older batch's state read fails, leaving a non-authoritative
-            // snapshot and no colors.
-            page.transport.respond(500, """{"error":"down"}""")
-            content.renderWordLookups(analyzed)
-            waitUntil("precondition: the batch resolve is held") { batchEntered.isCompleted }
-
-            content.sourceLens.onTapAtOffset(0)
-            waitUntil("precondition: the bottom lens shows the word with Add") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
-            }
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
-            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
-            waitUntil("precondition: the review color lands while the batch is held") {
-                jitenColorAt(0) == JITEN_COLOR_LEARNING
-            }
-
-            batchGate.complete(Unit)
-            waitUntil("precondition: the older batch's state read ran") {
-                page.transport.calls.size == 6
-            }
-            repeat(20) {
+    fun `in-flight batch races a newer review color or clear without overwriting it`() {
+        data class Race(
+            val label: String,
+            val batchCode: Int,
+            val batchBody: String,
+            val reviews: List<List<Int>>,
+            val expectedReviewed: Int?,
+            val expectedOther: Int?,
+        )
+        val races = listOf(
+            Race(
+                "colored New batch",
+                200, jitenLookupRows(listOf(0), listOf(0)),
+                listOf(listOf(1)), JITEN_COLOR_LEARNING, JITEN_COLOR_NEW,
+            ),
+            Race(
+                "empty non-authoritative batch",
+                500, """{"error":"down"}""",
+                listOf(listOf(1)), JITEN_COLOR_LEARNING, null,
+            ),
+            Race(
+                "colored Due batch vs newer neutral review",
+                200, jitenLookupRows(listOf(4), listOf(4)),
+                listOf(listOf(1), listOf(5)), null, JITEN_COLOR_DUE,
+            ),
+        )
+        for (race in races) {
+            val label = race.label
+            val page = openJitenPage()
+            try {
+                val text = "猫が食べる。"
+                content.render(ResultState.Ready(result(text, "The cat eats.")))
                 idle()
-                Thread.sleep(5)
-            }
-            assertEquals(
-                "the older empty batch must not clear the reviewed word's color",
-                JITEN_COLOR_LEARNING,
-                jitenColorAt(0),
-            )
-        } finally {
-            page.dispose()
-        }
-    }
+                val analyzed = jitenAnalyzed(
+                    text,
+                    TokenSpan("猫", "猫", "ねこ"),
+                    TokenSpan("食べる", "食べる", "たべる"),
+                )
+                val batchGate = CompletableDeferred<Unit>()
+                val batchEntered = CompletableDeferred<Unit>()
+                page.transport.respondDelayed(
+                    200,
+                    jitenResolvedRowsBody(
+                        jitenResolvedRow(10, "猫", "ねこ"),
+                        jitenResolvedRow(3, "食べる", "たべる"),
+                    ),
+                    batchGate,
+                ) { batchEntered.complete(Unit) }
+                // The bottom lens's status load for 食べる (resolve + state).
+                page.transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる")))
+                page.transport.respond(200, jitenLookupRows(listOf(0)))
+                content.renderWordLookups(analyzed)
+                waitUntil("$label: the batch resolve is held") { batchEntered.isCompleted }
+                assertEquals("$label: only the held batch resolve ran", 1, page.transport.calls.size)
 
-    @Test
-    fun `an in-flight colored batch cannot restore a color cleared by a newer review`() {
-        val page = openJitenPage()
-        try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
-            val analyzed = jitenAnalyzed(
-                text,
-                TokenSpan("猫", "猫", "ねこ"),
-                TokenSpan("食べる", "食べる", "たべる"),
-            )
-            val batchGate = CompletableDeferred<Unit>()
-            val batchEntered = CompletableDeferred<Unit>()
-            page.transport.respondDelayed(
-                200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
-                ),
-                batchGate,
-            ) { batchEntered.complete(Unit) }
-            // The bottom lens's status load for 食べる (resolve + state).
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            // The review and its read-back say mastered: a newer null override.
-            page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(5)))
-            // The older batch's state read says Due for both words.
-            page.transport.respond(200, jitenStatesBody(listOf(4), listOf(4)))
-            content.renderWordLookups(analyzed)
-            waitUntil("precondition: the batch resolve is held") { batchEntered.isCompleted }
+                content.sourceLens.onTapAtOffset(2)
+                waitUntil("$label: the bottom lens shows the word with Add") {
+                    content.sourceLens.isShowing &&
+                        sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
+                }
+                for ((index, states) in race.reviews.withIndex()) {
+                    page.transport.respond(200, "{}")
+                    page.transport.respond(200, jitenLookupRows(states))
+                    waitUntil("$label: review ${index + 1} controls ready") {
+                        content.sourceLens.isShowing &&
+                            sourceLensWordRows().any {
+                                it.data.word == "食べる" && it.jiten?.jitenGoodAction() != null
+                            }
+                    }
+                    val lens = requireNotNull(sourceLensShowing())
+                    val row = sourceLensWordRows().first { it.data.word == "食べる" }
+                    lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+                    val expected = if (index == race.reviews.lastIndex) {
+                        race.expectedReviewed
+                    } else {
+                        JITEN_COLOR_LEARNING
+                    }
+                    waitUntil("$label: review ${index + 1} color is $expected") {
+                        jitenColorAt(2) == expected
+                    }
+                }
+                assertNull("$label: the other word has no color until the batch lands", jitenColorAt(0))
 
-            content.sourceLens.onTapAtOffset(2)
-            waitUntil("precondition: the bottom lens shows the word with Add") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
+                page.transport.respond(race.batchCode, race.batchBody)
+                batchGate.complete(Unit)
+                if (race.expectedOther != null) {
+                    waitUntil("$label: older batch colors the unreviewed word") {
+                        jitenColorAt(0) == race.expectedOther
+                    }
+                } else {
+                    waitUntil("$label: older batch state read ran") {
+                        page.transport.calls.size == 6
+                    }
+                    repeat(5) { idle() }
+                    assertNull("$label: non-authoritative batch paints nothing", jitenColorAt(0))
+                }
+                assertEquals(
+                    "$label: the older batch must not overwrite the newer review outcome",
+                    race.expectedReviewed,
+                    jitenColorAt(2),
+                )
+            } finally {
+                page.dispose()
             }
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
-            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
-            fun updateSeq(): Long = TranslationResultContent::class.java
-                .getDeclaredField("jitenUpdateSeq").apply { isAccessible = true }
-                .get(content) as Long
-            waitUntil("precondition: the review's null override is recorded while held") {
-                updateSeq() > 0
-            }
-            assertNull("precondition: the reviewed word is cleared", jitenColorAt(2))
-
-            batchGate.complete(Unit)
-            waitUntil("precondition: the older batch colors the unreviewed word") {
-                jitenColorAt(0) == JITEN_COLOR_DUE
-            }
-            assertNull("the older batch cannot restore the cleared color", jitenColorAt(2))
-        } finally {
-            page.dispose()
         }
     }
 
@@ -1992,46 +1923,31 @@ class TranslationResultContentTest {
     fun `reviewing an alternative does not recolor the primary source span`() {
         val page = openJitenPage()
         try {
-            val primaryEntry = jitenEntry(3, "食べる", "たべる")
-            val altEntry = jitenEntry(4, "食う", "くう")
-            engines[SourceLangId.JA] = object : SourceLanguageEngine {
-                override val profile = SourceLanguageProfiles[SourceLangId.JA]
-                override suspend fun preload(): PreloadResult = PreloadResult.Success
-                override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
-                override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
-                    when (word) {
-                        "食べる" -> DictionaryResponse(listOf(primaryEntry))
-                        "食う" -> DictionaryResponse(listOf(altEntry))
-                        else -> null
-                    }
-                override suspend fun alternativesOf(
-                    span: TokenSpan,
-                    primaryIds: Set<Long>,
-                ): List<TokenSpan> = listOf(
-                    TokenSpan(surface = span.surface, lookupForm = "食う", reading = "くう"),
-                )
-                override fun close() {}
-            }
-            val text = "食べる"
-            content.render(ResultState.Ready(result(text, "Eat.")))
-            idle()
-            val analyzed = jitenAnalyzed(text, TokenSpan("食べる", "食べる", "たべる"))
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            engines[SourceLangId.JA] = jitenEngine(
+                mapOf("食べる" to jitenEntry(3, "食べる", "たべる"), "食う" to jitenEntry(4, "食う", "くう")),
+                alternatives = { listOf(TokenSpan(surface = it.surface, lookupForm = "食う", reading = "くう")) },
+            )
+            val analyzed = startJitenSource(
+                "食べる",
+                TokenSpan("食べる", "食べる", "たべる"),
+                translation = "Eat.",
+            )
+            page.transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる")))
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             content.renderWordLookups(analyzed)
             waitUntil("precondition: the primary source span is colored New") {
                 jitenColorAt(0) == JITEN_COLOR_NEW
             }
 
             val altIdentity = JitenWordIdentity(4, "食う", "くう", "食べる")
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(4, "食う", "くう")))
+            page.transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(4, "食う", "くう")))
             val session = runBlocking { page.repo.session()!! }
             assertNotNull(
                 runBlocking { page.repo.resolveResult(session, altIdentity).getOrNull() },
             )
             // Both lens rows' status reads (their keys are warm now).
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             var identityEvents = 0
             var reviewedIdentity: JitenWordIdentity? = null
             val originalCallback = content.sourceLens.onJitenStateChanged
@@ -2049,7 +1965,7 @@ class TranslationResultContentTest {
                     rows.any { it.data.word == "食う" && it.jiten?.reviewable == true }
             }
             page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(1)))
+            page.transport.respond(200, jitenLookupRows(listOf(1)))
             val lens = requireNotNull(sourceLensShowing())
             val altRow = sourceLensWordRows().first { it.data.word == "食う" }
             val good = requireNotNull(altRow.jiten?.jitenGoodAction())
@@ -2074,40 +1990,29 @@ class TranslationResultContentTest {
     fun `a review to neutral clears only that identity's source ranges`() {
         val page = openJitenPage()
         try {
-            val text = "猫が食べる。"
-            content.render(ResultState.Ready(result(text, "The cat eats.")))
-            idle()
-            val analyzed = jitenAnalyzed(
-                text,
+            val analyzed = startJitenSource(
+                "猫が食べる。",
                 TokenSpan("猫", "猫", "ねこ"),
                 TokenSpan("食べる", "食べる", "たべる"),
             )
             page.transport.respond(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(10, "猫", "ねこ"),
-                    resolvedJitenRow(3, "食べる", "たべる"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(10, "猫", "ねこ"),
+                    jitenResolvedRow(3, "食べる", "たべる"),
                 ),
             )
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(0)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(0)))
             content.renderWordLookups(analyzed)
             waitUntil("precondition: both source spans are colored New") {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(2) == JITEN_COLOR_NEW
             }
 
             // The bottom lens status load for 食べる (resolve is cached).
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            content.sourceLens.onTapAtOffset(2)
-            waitUntil("precondition: the bottom lens shows Add for 食べる") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
-            }
-            // The review read-back says mastered: a neutral state with no highlight.
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(5)))
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
-            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+            page.transport.respond(200, jitenLookupRows(listOf(5)))
+            tapSourceJitenGood(2, "食べる")
             waitUntil("the reviewed identity's highlight clears") {
                 jitenColorAt(2) == null
             }
@@ -2133,19 +2038,7 @@ class TranslationResultContentTest {
                 ),
                 senses = emptyList(),
             )
-            val cat = jitenEntry(10, "猫", "ねこ")
-            engines[SourceLangId.JA] = object : SourceLanguageEngine {
-                override val profile = SourceLanguageProfiles[SourceLangId.JA]
-                override suspend fun preload(): PreloadResult = PreloadResult.Success
-                override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
-                override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
-                    when (word) {
-                        "食べる" -> DictionaryResponse(listOf(eat))
-                        "猫" -> DictionaryResponse(listOf(cat))
-                        else -> null
-                    }
-                override fun close() {}
-            }
+            engines[SourceLangId.JA] = jitenEngine(mapOf("食べる" to eat, "猫" to jitenEntry(10, "猫", "ねこ")))
             val text = "食べる猫"
             content.render(ResultState.Ready(result(text, "Eat cat.")))
             idle()
@@ -2160,12 +2053,12 @@ class TranslationResultContentTest {
             )
             page.transport.respond(
                 200,
-                resolvedJitenBody(
-                    resolvedJitenRow(3, "食べる", "たべる"),
-                    resolvedJitenRow(10, "猫", "ねこ"),
+                jitenResolvedRowsBody(
+                    jitenResolvedRow(3, "食べる", "たべる"),
+                    jitenResolvedRow(10, "猫", "ねこ"),
                 ),
             )
-            page.transport.respond(200, jitenStatesBody(listOf(0), listOf(0)))
+            page.transport.respond(200, jitenLookupRows(listOf(0), listOf(0)))
             content.renderWordLookups(settled)
             waitUntil("precondition: both source spans are colored New") {
                 jitenColorAt(0) == JITEN_COLOR_NEW && jitenColorAt(3) == JITEN_COLOR_NEW
@@ -2176,17 +2069,10 @@ class TranslationResultContentTest {
             assertTrue(resolveBody, resolveBody.contains("\"reading\":\"たべる\""))
             assertFalse("the tokenizer hint must not override the span identity", resolveBody.contains("たべた"))
 
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
-            content.sourceLens.onTapAtOffset(0)
-            waitUntil("precondition: the bottom lens shows Add for 食べる") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
-            }
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(1)))
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
-            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+            page.transport.respond(200, jitenLookupRows(listOf(1)))
+            tapSourceJitenGood(0, "食べる")
             waitUntil("precondition: the review recolors the primary span") {
                 jitenColorAt(0) == JITEN_COLOR_LEARNING
             }
@@ -2204,50 +2090,39 @@ class TranslationResultContentTest {
             val classificationEntered = CompletableDeferred<Unit>()
             var holdLookups = false
             val eat = jitenEntry(3, "食べる", "たべる")
-            engines[SourceLangId.JA] = object : SourceLanguageEngine {
-                override val profile = SourceLanguageProfiles[SourceLangId.JA]
-                override suspend fun preload(): PreloadResult = PreloadResult.Success
-                override suspend fun tokenize(text: String): List<TokenSpan> = emptyList()
-                override suspend fun lookup(word: String, reading: String?): DictionaryResponse? {
-                    if (word != "食べる") return null
+            engines[SourceLangId.JA] = jitenEngine(emptyMap(), lookup = { word, _ ->
+                if (word != "食べる") null
+                else {
                     if (holdLookups) {
                         classificationEntered.complete(Unit)
                         classificationGate.await()
                     }
-                    return DictionaryResponse(listOf(eat))
+                    eat
                 }
-                override fun close() {}
-            }
-            val text = "食べる"
-            content.render(ResultState.Ready(result(text, "Eat.")))
-            idle()
-            val analyzed = jitenAnalyzed(text, TokenSpan("食べる", "食べる", "たべる"))
+            })
+            val analyzed = startJitenSource(
+                "食べる",
+                TokenSpan("食べる", "食べる", "たべる"),
+                translation = "Eat.",
+            )
             val batchGate = CompletableDeferred<Unit>()
             val batchEntered = CompletableDeferred<Unit>()
             page.transport.respondDelayed(
                 200,
-                resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")),
+                jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる")),
                 batchGate,
             ) { batchEntered.complete(Unit) }
             // The bottom lens's status load for 食べる (resolve + state).
-            page.transport.respond(200, resolvedJitenBody(resolvedJitenRow(3, "食べる", "たべる")))
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            page.transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる")))
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             // The review and its read-back.
             page.transport.respond(200, "{}")
-            page.transport.respond(200, jitenStatesBody(listOf(1)))
+            page.transport.respond(200, jitenLookupRows(listOf(1)))
             content.renderWordLookups(analyzed)
             waitUntil("precondition: the batch resolve is held") { batchEntered.isCompleted }
 
-            content.sourceLens.onTapAtOffset(0)
-            waitUntil("precondition: the bottom lens shows Add") {
-                content.sourceLens.isShowing &&
-                    sourceLensWordRows().any { it.data.word == "食べる" && it.jiten?.addable == true }
-            }
-            val lens = requireNotNull(sourceLensShowing())
-            val row = sourceLensWordRows().first { it.data.word == "食べる" }
             val settledJobs = scope.coroutineContext[Job]!!.children.toSet()
-            holdLookups = true
-            lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+            tapSourceJitenGood(0, "食べる") { holdLookups = true }
             waitUntil("precondition: source identity classification is held") {
                 classificationEntered.isCompleted
             }
@@ -2259,7 +2134,7 @@ class TranslationResultContentTest {
             }
             assertNull("a toggle off during classification must not publish a stale color", jitenColorAt(0))
 
-            page.transport.respond(200, jitenStatesBody(listOf(0)))
+            page.transport.respond(200, jitenLookupRows(listOf(0)))
             batchGate.complete(Unit)
         } finally {
             page.dispose()

@@ -12,6 +12,11 @@ import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
+import com.playtranslate.jiten.jitenLookupBatchBody
+import com.playtranslate.jiten.jitenResolvedBody
+import com.playtranslate.jiten.jitenResolvedRow
+import com.playtranslate.jiten.jitenResolvedRowsBody
+import com.playtranslate.jiten.jitenValidateBody
 import com.playtranslate.jiten.jitenDisplayedWordIdentity
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
@@ -131,22 +136,6 @@ class JitenOverlayHighlighterTest {
         senses = emptyList(),
     )
 
-    private fun resolvedRow(
-        wordId: Int,
-        word: String,
-        reading: String,
-        readingIndex: Int?,
-    ): String {
-        val index = if (readingIndex == null) "" else ",\"readingIndex\":$readingIndex"
-        return "{\"word\":\"$word\",\"reading\":\"$reading\",\"wordId\":$wordId$index}"
-    }
-
-    private fun resolvedBody(vararg rows: String): String =
-        """{"resolved":[${rows.joinToString(",")}]}"""
-
-    private fun lookupBatchBody(vararg rows: List<Int>): String =
-        com.playtranslate.jiten.jitenLookupBatchBody(rows.toList())
-
     private fun line(): OcrManager.OcrLine =
         OcrManager.OcrLine(text = "x", bounds = Rect(0, 0, 10, 10))
 
@@ -159,63 +148,48 @@ class JitenOverlayHighlighterTest {
         range, lookupForm, reading, TokenSpan(surface, lookupForm, reading),
     )
 
+    private fun lookupRows(vararg rows: List<Int>): String =
+        jitenLookupBatchBody(rows.toList())
+
     // ── palette ─────────────────────────────────────────────────────────
 
-    @Test fun `palette maps JitenReader states and leaves other states unstyled`() {
-        assertEquals(JITEN_COLOR_NEW, jitenBoxHighlightColor(listOf(JitenStatusKind.NEW)))
-        assertEquals(JITEN_COLOR_LEARNING, jitenBoxHighlightColor(listOf(JitenStatusKind.LEARNING)))
-        assertEquals(JITEN_COLOR_DUE, jitenBoxHighlightColor(listOf(JitenStatusKind.DUE)))
-        assertEquals(JITEN_COLOR_MUTED, jitenBoxHighlightColor(listOf(JitenStatusKind.BLACKLISTED)))
-        assertEquals(JITEN_COLOR_MUTED, jitenBoxHighlightColor(listOf(JitenStatusKind.SUSPENDED)))
-        for (kind in listOf(
-            JitenStatusKind.MASTERED,
-            JitenStatusKind.MATURE,
-            JitenStatusKind.REDUNDANT,
-            JitenStatusKind.TRACKED,
-        )) {
-            assertNull(kind.name, jitenBoxHighlightColor(listOf(kind)))
+    @Test fun `palette maps JitenReader states, priorities, and the state code overload`() {
+        val styled = mapOf(
+            JitenStatusKind.NEW to JITEN_COLOR_NEW,
+            JitenStatusKind.LEARNING to JITEN_COLOR_LEARNING,
+            JitenStatusKind.DUE to JITEN_COLOR_DUE,
+            JitenStatusKind.BLACKLISTED to JITEN_COLOR_MUTED,
+            JitenStatusKind.SUSPENDED to JITEN_COLOR_MUTED,
+        )
+        for (kind in JitenStatusKind.entries) {
+            assertEquals(kind.name, styled[kind], jitenBoxHighlightColor(listOf(kind)))
         }
         assertNull(jitenBoxHighlightColor(emptyList()))
-    }
+        val priorities = listOf(
+            listOf(JitenStatusKind.DUE, JitenStatusKind.BLACKLISTED) to JITEN_COLOR_MUTED,
+            listOf(JitenStatusKind.NEW, JitenStatusKind.SUSPENDED) to JITEN_COLOR_MUTED,
+            listOf(JitenStatusKind.LEARNING, JitenStatusKind.DUE) to JITEN_COLOR_DUE,
+            listOf(JitenStatusKind.NEW, JitenStatusKind.DUE) to JITEN_COLOR_DUE,
+            listOf(JitenStatusKind.LEARNING, JitenStatusKind.NEW) to JITEN_COLOR_NEW,
+            listOf(JitenStatusKind.LEARNING, JitenStatusKind.MASTERED) to JITEN_COLOR_LEARNING,
+        )
+        for ((kinds, color) in priorities) assertEquals(kinds.toString(), color, jitenBoxHighlightColor(kinds))
 
-    @Test fun `combined states keep the palette priority`() {
-        assertEquals(
-            JITEN_COLOR_MUTED,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.DUE, JitenStatusKind.BLACKLISTED)),
+        val codes = listOf(
+            listOf(0) to JITEN_COLOR_NEW,
+            listOf(1) to JITEN_COLOR_LEARNING,
+            listOf(4) to JITEN_COLOR_DUE,
+            listOf(3) to JITEN_COLOR_MUTED,
+            listOf(7) to JITEN_COLOR_MUTED,
+            listOf(1, 4) to JITEN_COLOR_DUE,
+            listOf(2, 7) to JITEN_COLOR_MUTED,
+            listOf(5) to null,
+            listOf(2) to null,
+            listOf(6) to null,
         )
-        assertEquals(
-            JITEN_COLOR_MUTED,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.NEW, JitenStatusKind.SUSPENDED)),
-        )
-        assertEquals(
-            JITEN_COLOR_DUE,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.LEARNING, JitenStatusKind.DUE)),
-        )
-        assertEquals(
-            JITEN_COLOR_DUE,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.NEW, JitenStatusKind.DUE)),
-        )
-        assertEquals(
-            JITEN_COLOR_NEW,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.LEARNING, JitenStatusKind.NEW)),
-        )
-        assertEquals(
-            JITEN_COLOR_LEARNING,
-            jitenBoxHighlightColor(listOf(JitenStatusKind.LEARNING, JitenStatusKind.MASTERED)),
-        )
-    }
-
-    @Test fun `state code overload follows the same palette`() {
-        assertEquals(JITEN_COLOR_NEW, jitenBoxHighlightColor(listOf(0), tracked = false))
-        assertEquals(JITEN_COLOR_LEARNING, jitenBoxHighlightColor(listOf(1), tracked = false))
-        assertEquals(JITEN_COLOR_DUE, jitenBoxHighlightColor(listOf(4), tracked = false))
-        assertEquals(JITEN_COLOR_MUTED, jitenBoxHighlightColor(listOf(3), tracked = false))
-        assertEquals(JITEN_COLOR_MUTED, jitenBoxHighlightColor(listOf(7), tracked = false))
-        assertEquals(JITEN_COLOR_DUE, jitenBoxHighlightColor(listOf(1, 4), tracked = false))
-        assertEquals(JITEN_COLOR_MUTED, jitenBoxHighlightColor(listOf(2, 7), tracked = false))
-        assertNull(jitenBoxHighlightColor(listOf(5), tracked = false))
-        assertNull(jitenBoxHighlightColor(listOf(2), tracked = false))
-        assertNull(jitenBoxHighlightColor(listOf(6), tracked = false))
+        for ((stateCodes, color) in codes) {
+            assertEquals("codes $stateCodes", color, jitenBoxHighlightColor(stateCodes, tracked = false))
+        }
         assertNull(jitenBoxHighlightColor(null, tracked = true))
         assertNull(jitenBoxHighlightColor(null, tracked = false))
     }
@@ -251,17 +225,17 @@ class JitenOverlayHighlighterTest {
         val callsBefore = transport.calls.size
         transport.respond(
             200,
-            resolvedBody(
-                resolvedRow(3, "食べる", "たべる", 0),
-                resolvedRow(4, "飲む", "のむ", 1),
-                resolvedRow(5, "見る", "みる", 2),
-                resolvedRow(6, "消す", "けす", 3),
-                resolvedRow(7, "来る", "くる", 0),
+            jitenResolvedRowsBody(
+                jitenResolvedRow(3, "食べる", "たべる", 0),
+                jitenResolvedRow(4, "飲む", "のむ", 1),
+                jitenResolvedRow(5, "見る", "みる", 2),
+                jitenResolvedRow(6, "消す", "けす", 3),
+                jitenResolvedRow(7, "来る", "くる", 0),
             ),
         )
         transport.respond(
             200,
-            lookupBatchBody(listOf(0), listOf(4), listOf(1), listOf(3), listOf(5)),
+            lookupRows(listOf(0), listOf(4), listOf(1), listOf(3), listOf(5)),
         )
 
         val result = highlighter.highlights(
@@ -316,8 +290,8 @@ class JitenOverlayHighlighterTest {
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
         }
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(5)))
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)))
+        transport.respond(200, lookupRows(listOf(5)))
 
         val result = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
 
@@ -351,8 +325,8 @@ class JitenOverlayHighlighterTest {
         // must still select the reading the lens row displays (あす), not
         // the entry's first reading.
         val token = TokenSpan(surface = "あす", lookupForm = "明日", reading = null)
-        transport.respond(200, resolvedBody(resolvedRow(3, "明日", "あす", 1)))
-        transport.respond(200, lookupBatchBody(listOf(0)))
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "明日", "あす", 1)))
+        transport.respond(200, lookupRows(listOf(0)))
 
         val result = highlighter.highlights(
             SourceLangId.JA,
@@ -387,8 +361,8 @@ class JitenOverlayHighlighterTest {
             TokenSpan(surface = "食べる", lookupForm = "食べる", reading = "たべる"),
         )
         val callsBefore = transport.calls.size
-        transport.respond(200, resolvedBody(resolvedRow(123, "食べる", "たべる", 1)))
-        transport.respond(200, lookupBatchBody(listOf(4)))
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(123, "食べる", "たべる", 1)))
+        transport.respond(200, lookupRows(listOf(4)))
 
         val result = highlighter.highlights(
             SourceLangId.JA,
@@ -411,7 +385,7 @@ class JitenOverlayHighlighterTest {
         )
     }
 
-    @Test fun `non JA, unconfigured, and overlay toggle off make no calls and no highlights`() = runBlocking {
+    @Test fun `non JA, unconfigured, and overlay toggle off make no calls and no highlights on either surface`() = runBlocking {
         var lookups = 0
         installEngine(SourceLangId.JA) { _, _ ->
             lookups++
@@ -427,33 +401,39 @@ class JitenOverlayHighlighterTest {
             repository = repo,
         )
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
+        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+
+        suspend fun assertDenied(reason: String) {
+            val boxes = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+            val text = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+            assertTrue(boxes.colors.isEmpty())
+            assertFalse("$reason: box falls back to accent markers", boxes.paletteActive)
+            assertTrue(text.colors.isEmpty())
+            assertTrue(text.rangesByIdentity.isEmpty() || reason != "toggle off")
+            assertEquals("$reason never consults the local dictionary", 0, lookups)
+            assertTrue(transport.calls.isEmpty())
+        }
 
         configureKey()
         val nonJa = highlighter.highlights(SourceLangId.EN, listOf(line()), tokens)
         assertTrue(nonJa.colors.isEmpty())
         assertFalse("non-JA falls back to accent markers", nonJa.paletteActive)
+        assertTrue(highlighter.highlightsForSpans(SourceLangId.EN, spans).colors.isEmpty())
         assertEquals("non-JA never consults the local dictionary", 0, lookups)
         assertTrue(transport.calls.isEmpty())
 
         prefs.jitenHighlightOverlay = false
-        val toggleOff = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
-        assertTrue(toggleOff.colors.isEmpty())
-        assertFalse("overlay toggle off falls back to accent markers", toggleOff.paletteActive)
-        assertEquals("overlay toggle off never consults the local dictionary", 0, lookups)
-        assertTrue(transport.calls.isEmpty())
+        assertDenied("overlay toggle off")
 
         prefs.jitenHighlightOverlay = true
         prefs.jitenShowStatus = false
-        assertTrue(
-            "status display flag does not gate highlights",
-            highlighter.isEligible(SourceLangId.JA),
-        )
+        assertTrue("status display flag does not gate highlights", highlighter.isEligible(SourceLangId.JA))
         prefs.jitenShowStatus = true
         sp().edit().remove("jiten_api_key").commit()
-        val noKey = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
-        assertTrue(noKey.colors.isEmpty())
-        assertFalse("no key falls back to accent markers", noKey.paletteActive)
-        assertEquals("no key never consults the local dictionary", 0, lookups)
+        assertDenied("no key")
+
+        configureKey()
+        assertTrue(highlighter.highlightsForSpans(SourceLangId.JA, emptyList()).colors.isEmpty())
         assertTrue(transport.calls.isEmpty())
     }
 
@@ -480,10 +460,13 @@ class JitenOverlayHighlighterTest {
 
         assertTrue(result.colors.isEmpty())
         assertFalse("no classified identity falls back to accent markers", result.paletteActive)
+        val text = highlighter.highlightsForSpans(SourceLangId.JA, listOf(tapSpan(0..1, "無し", "なし")))
+        assertTrue(text.colors.isEmpty())
+        assertTrue(text.rangesByIdentity.isEmpty())
         assertTrue(transport.calls.isEmpty())
     }
 
-    @Test fun `resolver or state failure degrades to no highlights`() = runBlocking {
+    @Test fun `resolver or state failure degrades to no highlights and never paints the warm cache`() = runBlocking {
         configureKey()
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
@@ -499,37 +482,46 @@ class JitenOverlayHighlighterTest {
 
         // Resolve succeeded, state read-back failed: no cached state to
         // highlight, so the boxes keep their default accent.
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)))
         transport.respond(500, """{"error":"down"}""")
         val failedStates = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertTrue(failedStates.colors.isEmpty())
         assertFalse("a failed state read falls back to accent markers", failedStates.paletteActive)
-    }
 
-    @Test fun `a failed state refresh does not paint warm cached colors`() = runBlocking {
-        configureKey()
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
-
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(0)))
+        // A warm state colors; a later failed refresh must not repaint the
+        // warm cache non-authoritatively.
+        transport.respond(200, lookupRows(listOf(0)))
         val warm = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertEquals(mapOf((0 to 0) to JITEN_COLOR_NEW), warm.colors)
         assertTrue(warm.isCurrent())
-
-        // Resolution is cached; only the state lookup runs and it fails.
-        // resolveStatuses answers with the warm cache non-authoritatively,
-        // which must not be painted as a fresh highlight.
-        val callsBefore = transport.calls.size
+        val callsWarm = transport.calls.size
         transport.respond(500, """{"error":"down"}""")
         val failed = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertTrue("non-authoritative cached colors are not painted", failed.colors.isEmpty())
         assertFalse("a failed state refresh falls back to accent markers", failed.paletteActive)
-        assertEquals(1, transport.calls.size - callsBefore)
+        assertEquals(1, transport.calls.size - callsWarm)
         assertTrue(transport.last.url.endsWith("/reader/lookup-vocabulary"))
         assertFalse(failed.isCurrent())
+        // Span failures keep current classification ranges so newer overrides merge.
+        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+        val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
+        transport.respond(500, """{"error":"down"}""")
+        val failedSpanResolve = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        assertTrue(failedSpanResolve.colors.isEmpty())
+        assertEquals(mapOf(identity to listOf(0..1)), failedSpanResolve.rangesByIdentity)
+        assertTrue("a current eligible failure still merges newer overrides", failedSpanResolve.isCurrent())
+
+        transport.respond(200, lookupRows(listOf(0)))
+        val warmSpan = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), warmSpan.colors)
+        assertTrue(warmSpan.isCurrent())
+        val callsWarmSpan = transport.calls.size
+        transport.respond(500, """{"error":"down"}""")
+        val failedSpan = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        assertTrue(failedSpan.colors.isEmpty())
+        assertEquals(mapOf(identity to listOf(0..1)), failedSpan.rangesByIdentity)
+        assertTrue("a current non-authoritative result still merges overrides", failedSpan.isCurrent())
+        assertEquals(1, transport.calls.size - callsWarmSpan)
     }
 
     @Test fun `highlight result stops being current on toggle off or account rotation`() = runBlocking {
@@ -539,15 +531,22 @@ class JitenOverlayHighlighterTest {
         }
         val sessionA = repo.session()!!
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(0)))
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)))
+        transport.respond(200, lookupRows(listOf(0)))
         val result = highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
         assertEquals(mapOf((0 to 0) to JITEN_COLOR_NEW), result.colors)
         assertTrue(result.isCurrent())
         assertTrue("update eligibility is current", highlighter.isCurrent(SourceLangId.JA, sessionA))
 
+        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+        transport.respond(200, lookupRows(listOf(0)))
+        val spanResult = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+        assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), spanResult.colors)
+        assertTrue(spanResult.isCurrent())
+
         prefs.jitenHighlightOverlay = false
         assertFalse("toggle off invalidates publication", result.isCurrent())
+        assertFalse("toggle off invalidates span publication", spanResult.isCurrent())
         assertFalse("toggle off rejects updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
         assertEquals(
             "toggle off is an eligibility rejection",
@@ -556,16 +555,18 @@ class JitenOverlayHighlighterTest {
         )
         prefs.jitenHighlightOverlay = true
         assertTrue(result.isCurrent())
+        assertTrue(spanResult.isCurrent())
         assertTrue(highlighter.isCurrent(SourceLangId.JA, sessionA))
         assertEquals(JitenUpdateCheck.ALLOWED, highlighter.updateCheck(SourceLangId.JA, sessionA))
         prefs.jitenShowStatus = false
         assertTrue("status display flag does not invalidate highlights", result.isCurrent())
         prefs.jitenShowStatus = true
 
-        transport.respond(200, """{"mastered":0}""")
+        transport.respond(200, jitenValidateBody())
         repo.connect("ak_B").getOrThrow()
         val sessionB = repo.session()!!
         assertFalse("account rotation invalidates publication", result.isCurrent())
+        assertFalse("account rotation invalidates span publication", spanResult.isCurrent())
         assertFalse("account rotation rejects A's updates", highlighter.isCurrent(SourceLangId.JA, sessionA))
         assertEquals(
             "A's update is stale, not an eligibility failure",
@@ -585,7 +586,7 @@ class JitenOverlayHighlighterTest {
             repository = repo,
         )
         // No highlights() call: never bind a session from a batch.
-        transport.respond(200, """{"mastered":0}""")
+        transport.respond(200, jitenValidateBody())
         repo.connect("ak_B").getOrThrow()
         val sessionB = repo.session()!!
 
@@ -598,28 +599,41 @@ class JitenOverlayHighlighterTest {
         assertEquals(JitenUpdateCheck.ALLOWED, highlighter.updateCheck(SourceLangId.JA, sessionB))
     }
 
-    @Test fun `account rotation while the status lookup is in flight returns no colors`() = runBlocking {
-        configureKey("ak_A")
+    @Test fun `account rotation while the status lookup is in flight returns no colors on either surface`() = runBlocking {
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
         }
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
-        val gate = CompletableDeferred<Unit>()
-        val entered = CompletableDeferred<Unit>()
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respondDelayed(200, lookupBatchBody(listOf(0)), gate) { entered.complete(Unit) }
+        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
+        for ((index, pair) in listOf("ak_A" to "ak_B", "ak_C" to "ak_D").withIndex()) {
+            val (before, after) = pair
+            val surface = if (index == 0) "boxes" else "spans"
+            configureKey(before)
+            val gate = CompletableDeferred<Unit>()
+            val entered = CompletableDeferred<Unit>()
+            transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)))
+            transport.respondDelayed(200, lookupRows(listOf(0)), gate) { entered.complete(Unit) }
 
-        val pending = async(Dispatchers.Default) {
-            highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+            val pending = async<Any>(Dispatchers.Default) {
+                if (index == 0) highlighter.highlights(SourceLangId.JA, listOf(line()), tokens)
+                else highlighter.highlightsForSpans(SourceLangId.JA, spans)
+            }
+            withTimeout(3000) { entered.await() }
+            transport.respond(200, jitenValidateBody())
+            repo.connect(after).getOrThrow()
+            gate.complete(Unit)
+
+            when (val result = withTimeout(3000) { pending.await() }) {
+                is JitenHighlightResult -> {
+                    assertTrue("$surface: the old account's colors are not returned", result.colors.isEmpty())
+                    assertFalse("boxes: account-rotated batch falls back", result.paletteActive)
+                }
+                is JitenSpanHighlightResult -> {
+                    assertTrue("$surface: the old account's colors are not returned", result.colors.isEmpty())
+                    assertFalse("spans: account-rotated batch is not current", result.isCurrent())
+                }
+            }
         }
-        withTimeout(3000) { entered.await() }
-        transport.respond(200, """{"mastered":0}""")
-        repo.connect("ak_B").getOrThrow()
-        gate.complete(Unit)
-
-        val result = withTimeout(3000) { pending.await() }
-        assertTrue("the old account's colors are not returned", result.colors.isEmpty())
-        assertFalse("an account-rotated batch falls back to accent markers", result.paletteActive)
     }
 
     @Test fun `eligibility changes emit on highlight toggle and account changes`() = runBlocking {
@@ -640,7 +654,7 @@ class JitenOverlayHighlighterTest {
             prefs.jitenHighlightOverlay = true
             withTimeout(3000) { events.receive() }
 
-            transport.respond(200, """{"mastered":0}""")
+            transport.respond(200, jitenValidateBody())
             repo.connect("ak_B").getOrThrow()
             withTimeout(3000) { events.receive() }
         } finally {
@@ -739,18 +753,18 @@ class JitenOverlayHighlighterTest {
         val callsBefore = transport.calls.size
         transport.respond(
             200,
-            resolvedBody(
-                resolvedRow(3, "食べる", "たべる", 0),
-                resolvedRow(4, "飲む", "のむ", 1),
-                resolvedRow(5, "見る", "みる", 2),
-                resolvedRow(6, "消す", "けす", 3),
-                resolvedRow(7, "来る", "くる", 0),
-                resolvedRow(8, "泳ぐ", "およぐ", 0),
+            jitenResolvedRowsBody(
+                jitenResolvedRow(3, "食べる", "たべる", 0),
+                jitenResolvedRow(4, "飲む", "のむ", 1),
+                jitenResolvedRow(5, "見る", "みる", 2),
+                jitenResolvedRow(6, "消す", "けす", 3),
+                jitenResolvedRow(7, "来る", "くる", 0),
+                jitenResolvedRow(8, "泳ぐ", "およぐ", 0),
             ),
         )
         transport.respond(
             200,
-            lookupBatchBody(
+            lookupRows(
                 listOf(0), listOf(1), listOf(5), listOf(3), listOf(4), listOf(1, 4),
             ),
         )
@@ -791,178 +805,27 @@ class JitenOverlayHighlighterTest {
         assertTrue(result.isCurrent())
     }
 
-    @Test fun `span highlights respect non JA, unconfigured key, toggle off and empty spans`() = runBlocking {
-        var lookups = 0
-        installEngine(SourceLangId.JA) { _, _ ->
-            lookups++
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        installEngine(SourceLangId.EN) { _, _ ->
-            lookups++
-            DictionaryResponse(listOf(entry(4, "eat", "eat")))
-        }
-        val highlighter = JitenOverlayHighlighter(
-            context = ctx,
-            prefs = prefs,
-            repository = repo,
-        )
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-
-        configureKey()
-        assertTrue(
-            highlighter.highlightsForSpans(
-                SourceLangId.EN, spans,
-            ).colors.isEmpty(),
-        )
-        assertEquals("non-JA never consults the local dictionary", 0, lookups)
-        assertTrue(transport.calls.isEmpty())
-
-        prefs.jitenHighlightOverlay = false
-        assertTrue(
-            highlighter.highlightsForSpans(
-                SourceLangId.JA, spans,
-            ).colors.isEmpty(),
-        )
-        assertEquals("toggle off never consults the local dictionary", 0, lookups)
-        assertTrue(transport.calls.isEmpty())
-
-        prefs.jitenHighlightOverlay = true
-        prefs.jitenShowStatus = false
-        assertTrue(
-            "status display flag does not gate span highlights",
-            highlighter.isEligible(SourceLangId.JA),
-        )
-        prefs.jitenShowStatus = true
-        sp().edit().remove("jiten_api_key").commit()
-        assertTrue(
-            highlighter.highlightsForSpans(
-                SourceLangId.JA, spans,
-            ).colors.isEmpty(),
-        )
-        assertEquals("no key never consults the local dictionary", 0, lookups)
-        assertTrue(transport.calls.isEmpty())
-
-        configureKey()
-        assertTrue(
-            highlighter.highlightsForSpans(
-                SourceLangId.JA, emptyList(),
-            ).colors.isEmpty(),
-        )
-        assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test fun `span with no dictionary identity has no highlights and makes no network calls`() = runBlocking {
-        configureKey()
-        val highlighter = highlighter { _, _ -> null }
-        val result = highlighter.highlightsForSpans(
-            SourceLangId.JA,
-            listOf(tapSpan(0..1, "無し", "なし")),
-        )
-        assertTrue(result.colors.isEmpty())
-        assertTrue(result.rangesByIdentity.isEmpty())
-        assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test fun `span resolver or state failure returns a current empty result with ranges`() = runBlocking {
+    @Test fun `span result with empty resolve or neutral mastered state is current with ranges and no colors`() = runBlocking {
         configureKey()
         val highlighter = highlighter { _, _ ->
             DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
         }
         val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
         val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
-
-        transport.respond(500, """{"error":"down"}""")
-        val failedResolve = highlighter.highlightsForSpans(
-            SourceLangId.JA, spans,
+        val cases = listOf<Pair<String, () -> Unit>>(
+            "empty resolve" to { transport.respond(200, """{"resolved":[]}""") },
+            "neutral mastered" to {
+                transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)))
+                transport.respond(200, lookupRows(listOf(5)))
+            },
         )
-        assertTrue(failedResolve.colors.isEmpty())
-        assertEquals(mapOf(identity to listOf(0..1)), failedResolve.rangesByIdentity)
-        assertTrue("a current eligible failure still merges newer overrides", failedResolve.isCurrent())
-
-        // Resolve works, state read fails after a warm cache: the
-        // non-authoritative cached snapshot is not painted, but the result
-        // remains current with the classification ranges.
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(0)))
-        val warm = highlighter.highlightsForSpans(
-            SourceLangId.JA, spans,
-        )
-        assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), warm.colors)
-        assertTrue(warm.isCurrent())
-
-        val callsBefore = transport.calls.size
-        transport.respond(500, """{"error":"down"}""")
-        val failed = highlighter.highlightsForSpans(
-            SourceLangId.JA, spans,
-        )
-        assertTrue(failed.colors.isEmpty())
-        assertEquals(mapOf(identity to listOf(0..1)), failed.rangesByIdentity)
-        assertTrue("a current non-authoritative result still merges overrides", failed.isCurrent())
-        assertEquals(1, transport.calls.size - callsBefore)
-    }
-
-    @Test fun `span resolve with an empty result is current with no colors`() = runBlocking {
-        configureKey()
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
+        for ((label, queue) in cases) {
+            queue()
+            val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
+            assertTrue("$label: no colors", result.colors.isEmpty())
+            assertEquals("$label: identity ranges kept", mapOf(identity to listOf(0..1)), result.rangesByIdentity)
+            assertTrue("$label: current", result.isCurrent())
         }
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-        transport.respond(200, """{"resolved":[]}""")
-
-        val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
-
-        assertTrue(result.colors.isEmpty())
-        assertEquals(
-            mapOf(JitenWordIdentity(3, "食べる", "たべる", "食べる") to listOf(0..1)),
-            result.rangesByIdentity,
-        )
-        assertTrue(result.isCurrent())
-    }
-
-    @Test fun `span highlight result stops being current on toggle off or account rotation`() = runBlocking {
-        configureKey("ak_A")
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(0)))
-        val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
-        assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), result.colors)
-        assertTrue(result.isCurrent())
-
-        prefs.jitenHighlightOverlay = false
-        assertFalse("toggle off invalidates publication", result.isCurrent())
-        prefs.jitenHighlightOverlay = true
-        assertTrue(result.isCurrent())
-
-        transport.respond(200, """{"mastered":0}""")
-        repo.connect("ak_B").getOrThrow()
-        assertFalse("account rotation invalidates publication", result.isCurrent())
-    }
-
-    @Test fun `account rotation while a span status lookup is in flight returns no colors`() = runBlocking {
-        configureKey("ak_A")
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-        val gate = CompletableDeferred<Unit>()
-        val entered = CompletableDeferred<Unit>()
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respondDelayed(200, lookupBatchBody(listOf(0)), gate) { entered.complete(Unit) }
-
-        val pending = async(Dispatchers.Default) {
-            highlighter.highlightsForSpans(SourceLangId.JA, spans)
-        }
-        withTimeout(3000) { entered.await() }
-        transport.respond(200, """{"mastered":0}""")
-        repo.connect("ak_B").getOrThrow()
-        gate.complete(Unit)
-
-        val result = withTimeout(3000) { pending.await() }
-        assertTrue("the old account's colors are not returned", result.colors.isEmpty())
-        assertFalse(result.isCurrent())
     }
 
     @Test fun `malformed preferences degrade to no highlights`() = runBlocking {
@@ -986,29 +849,12 @@ class JitenOverlayHighlighterTest {
             listOf(line()),
             listOf(listOf(TokenSpan("食べる", "食べる", "たべる"))),
         )
-        assertTrue(result.colors.isEmpty())
-        assertEquals(0, lookups)
-        assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test fun `malformed preferences degrade span highlights to none`() = runBlocking {
-        val failingPrefs = Prefs(ctx, TestSecretCodec(encryptWorks = true, decryptWorks = false))
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
-        var lookups = 0
-        installEngine(SourceLangId.JA) { _, _ ->
-            lookups++
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        val highlighter = JitenOverlayHighlighter(
-            context = ctx,
-            prefs = failingPrefs,
-            repository = repo,
-        )
-        val result = highlighter.highlightsForSpans(
+        val spanResult = highlighter.highlightsForSpans(
             SourceLangId.JA,
             listOf(tapSpan(0..1, "食べる", "たべる")),
         )
         assertTrue(result.colors.isEmpty())
+        assertTrue(spanResult.colors.isEmpty())
         assertEquals(0, lookups)
         assertTrue(transport.calls.isEmpty())
     }
@@ -1027,10 +873,10 @@ class JitenOverlayHighlighterTest {
             entries[word]?.let { DictionaryResponse(listOf(it)) }
         }
         val tokens = words.map { (w, r, _) -> TokenSpan(w, w, r) }
-        val resolved = resolvedBody(
-            *words.map { (w, r, id) -> resolvedRow(id.toInt(), w, r, 0) }.toTypedArray(),
+        val resolved = jitenResolvedRowsBody(
+            *words.map { (w, r, id) -> jitenResolvedRow(id.toInt(), w, r, 0) }.toTypedArray(),
         )
-        val states = lookupBatchBody(
+        val states = lookupRows(
             listOf(0), // New
             listOf(1), // Learning
             listOf(4), // Due
@@ -1073,25 +919,6 @@ class JitenOverlayHighlighterTest {
         assertTrue(text.isCurrent())
     }
 
-    @Test fun `span highlighter returns ranges for an authoritative neutral result with no colors`() = runBlocking {
-        configureKey()
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-        transport.respond(200, resolvedBody(resolvedRow(3, "食べる", "たべる", 0)))
-        transport.respond(200, lookupBatchBody(listOf(5)))
-
-        val result = highlighter.highlightsForSpans(SourceLangId.JA, spans)
-
-        assertTrue("mastered gets no color", result.colors.isEmpty())
-        assertEquals(
-            mapOf(JitenWordIdentity(3, "食べる", "たべる", "食べる") to listOf(0..1)),
-            result.rangesByIdentity,
-        )
-        assertTrue(result.isCurrent())
-    }
-
     @Test fun `span identity uses the resolved span reading matching the lens row`() = runBlocking {
         configureKey()
         val entry = DictionaryEntry(
@@ -1118,9 +945,9 @@ class JitenOverlayHighlighterTest {
         val span = SourceWordLookup.TapSpan(0..2, "食べる", "たべる", token)
         transport.respond(
             200,
-            resolvedBody(resolvedRow(3, "食べる", "たべる", 0)),
+            jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる", 0)),
         )
-        transport.respond(200, lookupBatchBody(listOf(4)))
+        transport.respond(200, lookupRows(listOf(4)))
 
         val result = highlighter.highlightsForSpans(
             SourceLangId.JA,
@@ -1163,12 +990,12 @@ class JitenOverlayHighlighterTest {
         )
         transport.respond(
             200,
-            resolvedBody(
-                resolvedRow(3, "明日", "あした", 0),
-                resolvedRow(3, "明日", "あす", 1),
+            jitenResolvedRowsBody(
+                jitenResolvedRow(3, "明日", "あした", 0),
+                jitenResolvedRow(3, "明日", "あす", 1),
             ),
         )
-        transport.respond(200, lookupBatchBody(listOf(0), listOf(1)))
+        transport.respond(200, lookupRows(listOf(0), listOf(1)))
 
         val result = highlighter.highlightsForSpans(
             SourceLangId.JA,

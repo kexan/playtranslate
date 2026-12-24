@@ -270,10 +270,6 @@ class DefinitionDocumentViewLineUpTest {
         assertEquals("no pane wrapper", 1, frame.childCount)
         assertEquals("not capped to the viewport", 1000, page.height)
         assertEquals("the frame keeps the document's height", 1000, frame.height)
-    }
-
-    @Test fun `with pinned heads off the viewport changing height does not cap the page`() {
-        host(framePx = 1000, pinnedHeads = false)
         viewport.layoutParams = viewport.layoutParams.apply { height = 300 }
         idle()
         assertEquals(300, viewport.height)
