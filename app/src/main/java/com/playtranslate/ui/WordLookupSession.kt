@@ -275,10 +275,6 @@ internal class WordLookupSession(
             batchEpoch == highlightEpoch &&
             batchToken == highlightBatch
 
-    /** Load a fresh Jiten batch for the current lines/tokens/boxes, guarded
-     *  by [thisLoad], [batchEpoch] and [batchVersion]. Cancels the prior
-     *  highlight job; the latest request's result is the only one that may
-     *  paint. */
     private fun resetHighlights() {
         highlightEpoch++
         highlightBatch++
@@ -292,6 +288,10 @@ internal class WordLookupSession(
         jitenPaletteActive = false
     }
 
+    /** Load a fresh Jiten batch for the current lines/tokens/boxes, guarded
+     *  by [thisLoad], [batchEpoch] and [batchVersion]. Cancels the prior
+     *  highlight job; the latest request's result is the only one that may
+     *  paint. */
     private fun requestJitenHighlights(
         thisLoad: Long = loadId,
         batchEpoch: Long = highlightEpoch,

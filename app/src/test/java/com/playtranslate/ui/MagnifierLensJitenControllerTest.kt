@@ -37,10 +37,15 @@ import com.playtranslate.model.Headword
 import com.playtranslate.model.Sense
 import com.playtranslate.overlay.OverlayHost
 import com.playtranslate.overlay.OwnWindows
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.InternalForInheritanceCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -936,6 +941,80 @@ class MagnifierLensJitenControllerTest {
         )
         assertNull(ShadowToast.getTextOfLatestToast())
         assertTrue(staleAdd != addAction())
+    }
+
+    @Test
+    fun `a failing owner rebind recovers the background status as failed and allows retry`() {
+        val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val jiten = JitenLensController(
+            ctx, bgScope, jitenRepositoryOverride = repo, prefsOverride = prefs,
+        )
+        try {
+            val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
+            transport.respond(200, jitenResolvedBody(3))
+            transport.respond(200, jitenLookupBody(0))
+            var republishes = 0
+            jiten.currentIdentities = { listOf(identity) }
+            jiten.onJitenControlsChanged = {
+                republishes++
+                if (republishes == 1) throw IllegalStateException("owner rebind failed")
+            }
+
+            jiten.controlsFor(identity)
+            awaitUntil("failed publication recovered") { republishes == 2 }
+            assertEquals(
+                "failed status must not remain Add-eligible",
+                false,
+                jiten.controlsFor(identity)?.addable,
+            )
+
+            val lookupsBefore = transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") }
+            transport.respond(200, jitenLookupBody(0))
+            jiten.clearPublishedControls()
+            jiten.controlsFor(identity)
+            awaitUntil("failed status retries") { jiten.controlsFor(identity)?.addable == true }
+            assertEquals(
+                "failed status must trigger a fresh load on retry",
+                lookupsBefore + 1,
+                transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+            )
+        } finally {
+            jiten.release()
+            bgScope.cancel()
+        }
+    }
+
+    @Test
+    fun `cancellation from a background owner rebind propagates without failed recovery`() {
+        val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val jiten = JitenLensController(
+            ctx, bgScope, jitenRepositoryOverride = repo, prefsOverride = prefs,
+        )
+        try {
+            val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
+            transport.respond(200, jitenResolvedBody(3))
+            transport.respond(200, jitenLookupBody(0))
+            var republishes = 0
+            jiten.currentIdentities = { listOf(identity) }
+            jiten.onJitenControlsChanged = {
+                republishes++
+                throw CancellationException("owner rebind cancelled")
+            }
+
+            jiten.controlsFor(identity)
+            awaitUntil("cancelling publication observed") { republishes == 1 }
+            idle()
+
+            assertEquals("cancellation must not enter failed recovery", 1, republishes)
+            assertEquals(
+                "the authoritative result stays cached after cancellation",
+                true,
+                jiten.controlsFor(identity)?.addable,
+            )
+        } finally {
+            jiten.release()
+            bgScope.cancel()
+        }
     }
 
     private companion object {

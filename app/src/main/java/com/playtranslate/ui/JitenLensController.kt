@@ -269,14 +269,31 @@ internal class JitenLensController(
         val epoch = jitenEpoch
         val version = jitenVersionOf(identity)
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            var session: JitenSession? = null
             try {
                 val s = jitenSession() ?: return@launch
+                session = s
                 if (!isJitenAccountCurrent(s)) return@launch
                 val result = resolveJitenStatus(s, identity)
                 if (jitenEpoch != epoch || !isJitenAccountCurrent(s)) return@launch
                 if (jitenVersionOf(identity) != version) return@launch
                 rememberJitenStatus(identity, result?.getOrNull())
                 republishIfJitenChanged()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "Jiten status load failed: ${t.javaClass.simpleName}")
+                val s = session ?: return@launch
+                if (jitenEpoch != epoch || jitenVersionOf(identity) != version) return@launch
+                if (!isJitenAccountCurrent(s)) return@launch
+                rememberJitenStatus(identity, null)
+                try {
+                    republishIfJitenChanged()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Jiten status republish failed: ${t.javaClass.simpleName}")
+                }
             } finally {
                 val me = coroutineContext[Job]
                 if (me != null && jitenLoadJobs[identity] === me) jitenLoadJobs.remove(identity)
@@ -429,8 +446,10 @@ internal class JitenLensController(
             val status = loadJitenStatus(session, identity, epoch, fresh = true)
             republishIfJitenChanged()
             val currentPrefs = jitenPrefState()
-            val bindingCurrent = isActionCurrent(epoch, accountGeneration, session) &&
-                jitenRepo.currentDeckRevision() == deckRevision
+            val bindingCurrent = jitenEpoch == epoch &&
+                jitenRepo.currentAccountGeneration() == accountGeneration &&
+                jitenRepo.currentDeckRevision() == deckRevision &&
+                isJitenAccountCurrent(session)
             if (!bindingCurrent ||
                 status == null ||
                 !jitenAuthoritativelyAbsent(status) ||
