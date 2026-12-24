@@ -16,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.CoroutineContext
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -334,12 +335,15 @@ class JitenSaveTest {
         try {
             firstGate.release()
             scope.cancel()
-            withTimeoutOrNull(5_000) {
-                while (first?.isCompleted == false || second?.isCompleted == false) {
-                    secondDispatcher.runNext(1_000)
+            try {
+                withTimeoutOrNull(5_000) {
+                    while (first?.isCompleted == false || second?.isCompleted == false) {
+                        secondDispatcher.runNext(1_000)
+                    }
                 }
+            } finally {
+                secondDispatcher.shutdownAndDrain()
             }
-            secondDispatcher.drain()
             if (first?.isCompleted == false || second?.isCompleted == false) {
                 throw AssertionError(
                     "save race cleanup timed out: first=${first?.isCompleted}, " +
@@ -358,26 +362,38 @@ class JitenSaveTest {
         private val lock = Any()
         private val tasks = ArrayDeque<Runnable>()
         private var waiter: CompletableDeferred<Unit>? = null
+        private val forwarding = AtomicBoolean(false)
 
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            val notify = synchronized(lock) {
-                tasks.addLast(block)
-                waiter?.also { waiter = null }
+            var notify: CompletableDeferred<Unit>? = null
+            val runNow = synchronized(lock) {
+                if (forwarding.get()) {
+                    true
+                } else {
+                    tasks.addLast(block)
+                    notify = waiter
+                    waiter = null
+                    false
+                }
             }
-            notify?.complete(Unit)
+            if (runNow) block.run() else notify?.complete(Unit)
         }
 
         fun hasPendingTask(): Boolean = synchronized(lock) { tasks.isNotEmpty() }
 
         suspend fun runNext(timeoutMs: Long = 5_000): Boolean {
             while (true) {
-                val task = synchronized(lock) { tasks.removeFirstOrNull() }
+                val task = synchronized(lock) {
+                    if (forwarding.get()) return false
+                    tasks.removeFirstOrNull()
+                }
                 if (task != null) {
                     task.run()
                     return true
                 }
                 val notify = CompletableDeferred<Unit>()
                 val signal = synchronized(lock) {
+                    if (forwarding.get()) return false
                     if (tasks.isNotEmpty()) null else {
                         waiter = notify
                         notify
@@ -394,10 +410,21 @@ class JitenSaveTest {
             }
         }
 
-        fun drain() {
+        /** Drain queued work and forward all later dispatches so cleanup
+         *  cannot strand a continuation returning after the test deadline. */
+        fun shutdownAndDrain() {
             while (true) {
-                val task = synchronized(lock) { tasks.removeFirstOrNull() } ?: return
-                task.run()
+                val (signal, queued) = synchronized(lock) {
+                    forwarding.set(true)
+                    val pendingSignal = waiter
+                    waiter = null
+                    val pendingTasks = tasks.toList()
+                    tasks.clear()
+                    pendingSignal to pendingTasks
+                }
+                signal?.complete(Unit)
+                if (queued.isEmpty()) return
+                queued.forEach { it.run() }
             }
         }
     }
