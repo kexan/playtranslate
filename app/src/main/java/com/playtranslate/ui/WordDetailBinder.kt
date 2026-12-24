@@ -664,6 +664,10 @@ class WordDetailBinder(
         // that answer is not-in-Jiten and its session binding is still current.
         var jitenPill: JitenSavePill? = null
         var jitenSaving = false
+        /** Once an Add tap starts, stale attach membership callbacks must not
+         *  restore an absent membership; only invalidating answers (unknown or
+         *  in-Jiten) may still apply until the page is reopened. */
+        var jitenAddStarted = false
         var jitenBaseBottomPadding = 0
         var jitenTwoPillsBottomPadding = 0
         var jitenPillIdentity: JitenWordIdentity? = null
@@ -880,8 +884,11 @@ class WordDetailBinder(
                 targetLangCode, enToTargetWrapper, display, inflectedForms, tables, lookupForm,
                 pageArgs, pageJitenIdentity,
                 onJitenMembershipChanged = { membership ->
-                    jitenMembership = membership
-                    renderJitenSavePill()
+                    val restoresEligibility = membership.known && !membership.inJiten
+                    if (!jitenAddStarted || !restoresEligibility) {
+                        jitenMembership = membership
+                        renderJitenSavePill()
+                    }
                 },
             )
             scrollView?.scrollTo(0, 0)
@@ -937,6 +944,7 @@ class WordDetailBinder(
                             return@setOnClickListener
                         }
                         val sentence = ankiSentence().original
+                        jitenAddStarted = true
                         jitenSaving = true
                         pill.setLoading(true)
                         scope.launch {

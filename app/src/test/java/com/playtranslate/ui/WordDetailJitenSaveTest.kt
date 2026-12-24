@@ -907,6 +907,76 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `stale status membership callback after ambiguous Add cannot restore pill`() {
+        prefs.jitenShowStatus = true
+        prefs.jitenShowFrequency = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitUntil("New offers Master and save pill") {
+            root.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)
+                ?.text?.toString() == "Jiten: New" &&
+                root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)
+                    ?.text?.toString() == "Master in Jiten" &&
+                jitenPill.isVisible && jitenPill.isEnabled
+        }
+        val actionPill = root.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
+
+        val addGate = CompletableDeferred<Unit>()
+        val addEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(500, """{}""", addGate) { addEntered.complete(Unit) }
+        jitenPill.performClick()
+        awaitUntil("add request in flight") { addEntered.isCompleted }
+
+        // A status action started while Add is pending; hold its authoritative
+        // read-back (which observes absence) until after the Add fails.
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """{"success":true}""")
+        val readBackGate = CompletableDeferred<Unit>()
+        val readBackEntered = CompletableDeferred<Unit>()
+        transport.respondDelayed(200, lookupBody(0), readBackGate) {
+            readBackEntered.complete(Unit)
+        }
+        actionPill.performClick()
+        awaitUntil("status read-back held") { readBackEntered.isCompleted }
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        addGate.complete(Unit)
+        awaitUntil("ambiguous Add failure toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_failed)
+        }
+        awaitUntil("ambiguous Add failure leaves pill hidden") {
+            !jitenPill.isVisible && !jitenPill.isEnabled
+        }
+        val addCalls = transport.calls.count {
+            it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+        }
+        assertEquals(1, addCalls)
+
+        readBackGate.complete(Unit)
+        awaitUntil("held status read-back delivered") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_status_unchanged)
+        }
+        settle()
+        assertFalse("stale absence callback must not restore Save", jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+
+        jitenPill.performClick()
+        idle()
+        settle()
+        assertEquals(
+            addCalls,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `non-ambiguous deck-missing outcome keeps save pill eligible`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
