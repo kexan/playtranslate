@@ -61,13 +61,13 @@ class JitenClientTest {
     }
 
     @Test fun `add word omits null sentence and posts marked sentence and source`() = runBlocking {
-        transport.respond(200, jitenAddBody(sentenceStored = true))
+        transport.respond(200, """{"success":true,"sentenceStored":true,"sentenceLimitReached":false}""")
         val r = client.addDeckWord("ak_test", 9, JitenKey(1, 0), "**食べる**。", "PlayTranslate")
         assertTrue(r.success)
         assertEquals(true, r.sentenceStored)
         assertEquals("https://api.jiten.moe/api/srs/study-decks/9/words", transport.last.url)
         assertTrue(transport.last.body!!.contains("\"sentence\":\"**食べる**。\""))
-        transport.respond(200, jitenAddBody(sentenceStored = null))
+        transport.respond(200, """{"success":true,"sentenceStored":null,"sentenceLimitReached":false}""")
         client.addDeckWord("ak_test", 9, JitenKey(1, 0), null, "PlayTranslate")
         assertFalse(transport.last.body!!.contains("\"sentence\""))
     }
@@ -263,9 +263,13 @@ class JitenClientTest {
     }
 
     @Test fun `malformed response decoding throws sanitized JitenApiException`() = runBlocking {
-        val body = """{"secret":"sentinel-secret-value","wordId":"not-a-number"}"""
-        transport.respond(200, body)
-        assertSanitizedBodyError(body) { client.fetchTrackedKeys("ak_test") }
+        transport.respond(200, """{"secret":"sentinel-secret-value","wordId":"not-a-number"}""")
+        val e = runCatching { client.fetchTrackedKeys("ak_test") }.exceptionOrNull()
+        assertTrue("expected JitenApiException, got $e", e is JitenApiException)
+        e as JitenApiException
+        assertEquals(200, e.statusCode)
+        assertFalse(e.message!!.contains("sentinel-secret-value"))
+        assertNull(e.cause)
     }
 
     @Test fun `malformed api key header fails sanitized before sending`() = runBlocking {

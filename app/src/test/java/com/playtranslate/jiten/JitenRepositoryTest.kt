@@ -1293,6 +1293,8 @@ class JitenRepositoryTest {
         val secondRequestId = Regex("\"clientRequestId\":\"([^\"]+)\"")
             .find(secondBody)!!.groupValues[1]
         assertNotEquals(firstRequestId, secondRequestId)
+        // Clear tracked membership so HARD/EASY also cover an untracked key.
+        cache.replaceTracked(session.owner, emptyList(), now)
         for ((rating, value) in listOf(
             JitenReviewRating.HARD to 2,
             JitenReviewRating.EASY to 4,
@@ -1301,8 +1303,10 @@ class JitenRepositoryTest {
             transport.respond(200, """{"success":true}""")
             transport.respond(200, jitenLookupBody(value))
             val ratingSnapshot = repo.reviewWord(session, key, rating).getOrThrow()!!
-            assertEquals(JitenStatusSnapshot(listOf(value), tracked = true, authoritative = true), ratingSnapshot)
-            val ratingBody = transport.calls[callsBeforeRating].body!!
+            assertEquals(JitenStatusSnapshot(listOf(value), tracked = false, authoritative = true), ratingSnapshot)
+            val ratingCall = transport.calls[callsBeforeRating]
+            assertEquals("POST", ratingCall.method)
+            val ratingBody = ratingCall.body!!
             assertTrue(ratingBody, ratingBody.contains("\"rating\":$value"))
             assertTrue(ratingBody, ratingBody.contains("\"wordId\":123"))
             assertTrue(ratingBody, ratingBody.contains("\"readingIndex\":1"))

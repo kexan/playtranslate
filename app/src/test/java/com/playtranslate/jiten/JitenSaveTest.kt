@@ -4,11 +4,13 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.playtranslate.Prefs
 import com.playtranslate.TestSecretCodec
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlin.coroutines.CoroutineContext
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -286,27 +288,27 @@ class JitenSaveTest {
             saveWordToJiten(repo, session, identity, "食べる。")
         }
         withTimeout(5_000) { firstGate.entered.await() }
+        val callsWhileFirstHeld = transport.calls.size
 
-        // Drop the first save's cached resolution so the second save's gated
-        // resolve gives a deterministic in-flight signal while it waits here.
-        cache.clear()
-        val resolveGate = JitenGate()
-        transport.respondDelayed(200, jitenResolvedBody(), resolveGate)
-        val second = async(Dispatchers.Default) {
+        // Step the second save on a manual dispatcher: it must return from the
+        // cached resolution and suspend on the same destination save gate while
+        // the first save is still held, issuing no transport call.
+        val secondDispatcher = ManualDispatcher()
+        val second = async(secondDispatcher) {
             saveWordToJiten(repo, session, identity2, "食べる。")
         }
-        withTimeout(5_000) { resolveGate.entered.await() }
+        secondDispatcher.runNext()
+        secondDispatcher.runNext()
+        assertEquals(callsWhileFirstHeld, transport.calls.size)
+        assertFalse(second.isCompleted)
+        assertFalse(secondDispatcher.hasPendingTask())
+
         transport.respond(200, jitenAddBody(sentenceStored = true))
         transport.respond(200, jitenKeysBody(JitenKey(10, 0)))
-        resolveGate.release()
-        val resolveKey = JitenCache.resolveKey(identity)
-        withTimeout(5_000) {
-            while (cache.resolved(session.owner, resolveKey) == null) delay(1)
-        }
         firstGate.release()
         val firstOutcome = withTimeout(5_000) { first.await() }
+        while (!second.isCompleted) secondDispatcher.runNext()
         val secondOutcome = withTimeout(5_000) { second.await() }
-
         assertTrue("expected Added, got $firstOutcome", firstOutcome is JitenSaveOutcome.Added)
         assertEquals(JitenSaveOutcome.AlreadyInDeck, secondOutcome)
         assertEquals(1, wordPosts().size)
@@ -314,6 +316,13 @@ class JitenSaveTest {
         assertEquals(2, wordKeyCalls.size)
         val addIndex = transport.calls.indexOfFirst { it.url.endsWith("/srs/study-decks/9/words") }
         assertTrue(wordKeyCalls.first().index < addIndex && addIndex < wordKeyCalls.last().index)
+    }
+
+    private class ManualDispatcher : CoroutineDispatcher() {
+        private val tasks = Channel<Runnable>(Channel.UNLIMITED)
+        override fun dispatch(context: CoroutineContext, block: Runnable) { tasks.trySend(block) }
+        suspend fun runNext() { withTimeout(5_000) { tasks.receive() }.run() }
+        fun hasPendingTask(): Boolean = tasks.tryReceive().isSuccess
     }
 
     @Test
