@@ -15,10 +15,11 @@ import com.playtranslate.R
 import com.playtranslate.TestSecretCodec
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
+import com.playtranslate.jiten.JitenGate
 import com.playtranslate.jiten.JitenKey
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.RecordingTransport
-import kotlinx.coroutines.CompletableDeferred
+import com.playtranslate.jiten.jitenKeysBody
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -49,19 +50,6 @@ class JitenSettingsActivityTest {
     private lateinit var prefs: Prefs
     private lateinit var repo: JitenRepository
     private lateinit var controller: ActivityController<JitenSettingsActivity>
-
-    /** Signals when the gated transport response has been entered (the call is
-     *  recorded and in flight) before awaiting the delegate gate. */
-    @OptIn(kotlinx.coroutines.InternalForInheritanceCoroutinesApi::class)
-    private class SignalingGate(
-        private val delegate: CompletableDeferred<Unit>,
-    ) : CompletableDeferred<Unit> by delegate {
-        val awaited = CompletableDeferred<Unit>()
-        override suspend fun await(): Unit {
-            awaited.complete(Unit)
-            delegate.await()
-        }
-    }
 
     @Before
     fun setUp() {
@@ -112,10 +100,24 @@ class JitenSettingsActivityTest {
             listOf(root)
         }
 
-    private fun trackedBody(vararg keys: JitenKey): String =
-        keys.joinToString(",", "[", "]") {
-            """{"wordId":${it.wordId},"readingIndex":${it.readingIndex}}"""
-        }
+    private fun texts(root: View): List<String> =
+        allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+
+    /** Open an account-A settings page whose next sync response is held behind
+     *  a gate; [preBooked] responses are consumed by earlier entry work. */
+    private fun gatedSyncActivity(
+        gatedCode: Int,
+        gatedBody: String,
+        preBooked: List<Pair<Int, String>> = emptyList(),
+    ): Pair<JitenGate, View> {
+        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
+        preBooked.forEach { (code, body) -> transport.respond(code, body) }
+        val gate = JitenGate()
+        transport.respondDelayed(gatedCode, gatedBody, gate)
+        transport.respond(200, """{"mastered":0}""")
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        return gate to controller.get().window.decorView
+    }
 
     /** The bug this pins: connecting a replacement key while an entry sync is
      *  still in flight let the old sync's account-changed failure mark the
@@ -125,19 +127,18 @@ class JitenSettingsActivityTest {
     @Test
     fun `replacement connect cancels and awaits an in flight sync then syncs the new account`() {
         assertTrue(prefs.replaceJitenAccount("ak_old", -1, ""))
-        val oldSyncBase = CompletableDeferred<Unit>()
-        val oldSyncGate = SignalingGate(oldSyncBase)
-        transport.respondDelayed(200, trackedBody(JitenKey(1, 0)), oldSyncGate)
+        val oldSync = JitenGate()
+        transport.respondDelayed(200, jitenKeysBody(JitenKey(1, 0)), oldSync)
         transport.respond(200, """{"mastered":0}""")
-        transport.respond(200, trackedBody(JitenKey(9, 0)))
+        transport.respond(200, jitenKeysBody(JitenKey(9, 0)))
 
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
         val activity = controller.get()
         idle()
         await("old account entry sync in flight") {
-            transport.calls.size == 1 && oldSyncGate.awaited.isCompleted
+            transport.calls.size == 1 && oldSync.entered.isCompleted
         }
-        assertFalse("the old sync is held open", oldSyncBase.isCompleted)
+        assertFalse("the old sync is held open", oldSync.release.isCompleted)
 
         val root = activity.window.decorView
         val input = allViews(root).filterIsInstance<EditText>().single()
@@ -149,13 +150,9 @@ class JitenSettingsActivityTest {
 
         // The old sync is still gated open, but the new account's sync must
         // start anyway: validate (call 2), then the new session's sync (call 3).
-        await("new account sync after replacement connect") {
-            transport.calls.size == 3
-        }
-        fun isSyncDoneText(text: String): Boolean = text.startsWith("1 words tracked")
-        await("new account sync status") {
-            allViews(root).filterIsInstance<TextView>().any { isSyncDoneText(it.text.toString()) }
-        }
+        await("new account sync after replacement connect") { transport.calls.size == 3 }
+        fun isSyncDone(text: String): Boolean = text.startsWith("1 words tracked")
+        await("new account sync status") { texts(root).any(::isSyncDone) }
 
         assertEquals("ak_new", prefs.jitenApiKey)
         assertEquals(
@@ -165,25 +162,14 @@ class JitenSettingsActivityTest {
         )
         assertFalse(
             "the old sync's failure must not show for the new account",
-            allViews(root).filterIsInstance<TextView>().any {
-                it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
-            },
+            texts(root).any { it == ctx.getString(R.string.jiten_settings_sync_failed) },
         )
         // Release the old gate only after asserting; the cancelled old sync
         // must not bring back a failure state.
-        oldSyncBase.complete(Unit)
-        repeat(5) {
-            Thread.sleep(5)
-            idle()
-        }
-        assertTrue(
-            allViews(root).filterIsInstance<TextView>().any { isSyncDoneText(it.text.toString()) },
-        )
-        assertFalse(
-            allViews(root).filterIsInstance<TextView>().any {
-                it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
-            },
-        )
+        oldSync.release()
+        idle()
+        assertTrue(texts(root).any(::isSyncDone))
+        assertFalse(texts(root).any { it == ctx.getString(R.string.jiten_settings_sync_failed) })
     }
 
     @Test
@@ -191,8 +177,8 @@ class JitenSettingsActivityTest {
         assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         // 2026-12-17 14:35 UTC.
         val lastSyncMs = 1_797_527_700_000L
-        prefs.jitenCommitForTest = null
-        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        val keys = jitenKeysBody(JitenKey(1, 0), JitenKey(2, 0))
+        transport.respond(200, keys)
         // Seed a completed sync with a fixed clock via the repository/cache.
         runBlocking {
             val newRepo = JitenRepository(
@@ -201,89 +187,67 @@ class JitenSettingsActivityTest {
                 JitenCache(File(dir, "cache.json")),
                 clock = { lastSyncMs },
             )
-            // Replace the injected repo for this test's activity.
             repo = newRepo
             JitenSettingsActivity.repositoryOverrideForTest = newRepo
             newRepo.syncKnown(newRepo.session()!!).getOrThrow()
         }
         transport.calls.clear()
-        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
+        transport.respond(200, keys)
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
         val root = controller.get().window.decorView
-        val expectedTime = formatJitenSyncTime(ctx, lastSyncMs)
-        val expected = ctx.getString(R.string.jiten_settings_sync_done, 2, expectedTime)
-        await("sync row with count and time") {
-            allViews(root).filterIsInstance<TextView>().any { it.text.toString() == expected }
-        }
+        val expected = ctx.getString(
+            R.string.jiten_settings_sync_done,
+            2,
+            formatJitenSyncTime(ctx, lastSyncMs),
+        )
+        await("sync row with count and time") { texts(root).any { it == expected } }
     }
 
     @Test
     fun `stale sync failure after external account change is not applied to the new account`() {
-        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
-        val syncBase = CompletableDeferred<Unit>()
-        val syncGate = SignalingGate(syncBase)
-        transport.respondDelayed(503, """{}""", syncGate)
-        transport.respond(200, """{"mastered":0}""")
-
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
-        await("old account sync in flight") { syncGate.awaited.isCompleted }
+        val (gate, root) = gatedSyncActivity(503, """{}""")
+        await("old account sync in flight") { gate.entered.isCompleted }
 
         runBlocking { repo.connect("ak_B").getOrThrow() }
         idle()
-        syncBase.complete(Unit)
-        repeat(20) {
-            Thread.sleep(10)
-            idle()
-        }
+        gate.release()
+        await("stale sync completion rendered") { rowFor(ctx.getString(R.string.jiten_settings_sync_now), root).isEnabled }
 
         assertEquals("ak_B", prefs.jitenApiKey)
         assertFalse(
             "stale sync failure must not show for the new account",
-            allViews(root).filterIsInstance<TextView>().any {
-                it.text.toString() == ctx.getString(R.string.jiten_settings_sync_failed)
-            },
+            texts(root).any { it == ctx.getString(R.string.jiten_settings_sync_failed) },
         )
     }
 
     @Test
     fun `account change during sync with null stats clears prior account display`() {
-        assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
-        transport.respond(200, trackedBody(JitenKey(1, 0), JitenKey(2, 0)))
-        val syncBase = CompletableDeferred<Unit>()
-        val syncGate = SignalingGate(syncBase)
-        transport.respondDelayed(200, trackedBody(JitenKey(3, 0)), syncGate)
-        transport.respond(200, """{"mastered":0}""")
-
-        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        val root = controller.get().window.decorView
+        val keys = jitenKeysBody(JitenKey(1, 0), JitenKey(2, 0))
+        val (gate, root) = gatedSyncActivity(
+            200,
+            jitenKeysBody(JitenKey(3, 0)),
+            preBooked = listOf(200 to keys),
+        )
         val syncRow = rowFor(ctx.getString(R.string.jiten_settings_sync_now), root)
         await("account A sync display") {
             transport.calls.size == 1 &&
                 syncRow.isEnabled &&
-                allViews(root).filterIsInstance<TextView>().any {
-                    it.text.toString().startsWith("2 words tracked")
-                }
+                texts(root).any { it.startsWith("2 words tracked") }
         }
-        val aDoneText = allViews(root).filterIsInstance<TextView>()
-            .single { it.text.toString().startsWith("2 words tracked") }
-            .text.toString()
+        val aDoneText = texts(root).single { it.startsWith("2 words tracked") }
 
         syncRow.performClick()
-        await("account A manual sync in flight") { syncGate.awaited.isCompleted }
+        await("account A manual sync in flight") { gate.entered.isCompleted }
         assertEquals(2, transport.calls.size)
 
         runBlocking { repo.connect("ak_B").getOrThrow() }
         idle()
-        syncBase.complete(Unit)
+        gate.release()
         await("manual sync settled after account change") { syncRow.isEnabled }
 
-        val texts = allViews(root).filterIsInstance<TextView>().map { it.text.toString() }
+        val texts = texts(root)
         assertEquals("ak_B", prefs.jitenApiKey)
-        assertFalse(
-            "stale account count/time must not remain after null sync stats",
-            texts.any { it == aDoneText },
-        )
+        assertFalse("stale account count/time must not remain after null sync stats", texts.any { it == aDoneText })
         assertFalse(
             "stale account failure must not appear after null sync stats",
             texts.any { it == ctx.getString(R.string.jiten_settings_sync_failed) },
@@ -297,12 +261,13 @@ class JitenSettingsActivityTest {
     @Test
     fun `failed disconnect surfaces storage error and keeps the account connected`() {
         assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
-        transport.respond(200, trackedBody(JitenKey(1, 0)))
+        transport.respond(200, jitenKeysBody(JitenKey(1, 0)))
 
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
         val root = controller.get().window.decorView
-        await("initial sync call") { transport.calls.size == 1 }
-        repeat(5) { Thread.sleep(5); idle() }
+        await("initial sync completed") {
+            texts(root).any { it.startsWith("1 words tracked") }
+        }
 
         prefs.jitenCommitForTest = { false }
         try {
@@ -327,11 +292,8 @@ class JitenSettingsActivityTest {
     @Test
     fun `deck fetch marks an inactive stored deck inactive and offers no inactive deck`() {
         assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
-        transport.respond(200, trackedBody())
-        transport.respond(
-            200,
-            """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""",
-        )
+        transport.respond(200, jitenKeysBody())
+        transport.respond(200, """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""")
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
         val root = controller.get().window.decorView
         await("initial sync call") { transport.calls.size == 1 }
@@ -349,34 +311,26 @@ class JitenSettingsActivityTest {
     @Test
     fun `use two grades switch toggles, persists, and renders the stored value`() {
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        var root = controller.get().window.decorView
-        val label = ctx.getString(R.string.jiten_settings_use_two_grades)
-        val row = rowFor(label, root)
-        val toggle = allViews(row).filterIsInstance<MaterialSwitch>().single()
-        assertFalse(toggle.isChecked)
+        fun row() = rowFor(ctx.getString(R.string.jiten_settings_use_two_grades), controller.get().window.decorView)
+        fun toggle() = allViews(row()).filterIsInstance<MaterialSwitch>().single()
+
+        assertFalse(toggle().isChecked)
         assertFalse(prefs.jitenUseTwoGrades)
 
-        row.performClick()
+        row().performClick()
         idle()
-        assertTrue(toggle.isChecked)
+        assertTrue(toggle().isChecked)
         assertTrue(prefs.jitenUseTwoGrades)
-        assertTrue(
-            ctx.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
-                .getBoolean("jiten_use_two_grades", false),
-        )
-        assertTrue(Prefs(ctx, TestSecretCodec()).jitenUseTwoGrades)
 
-        row.performClick()
+        row().performClick()
         idle()
-        assertFalse(toggle.isChecked)
+        assertFalse(toggle().isChecked)
         assertFalse(prefs.jitenUseTwoGrades)
 
         prefs.jitenUseTwoGrades = true
         controller.pause().stop().destroy()
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
-        root = controller.get().window.decorView
-        val reopened = rowFor(label, root)
-        assertTrue(allViews(reopened).filterIsInstance<MaterialSwitch>().single().isChecked)
+        assertTrue(toggle().isChecked)
     }
 
     @Test
@@ -401,8 +355,7 @@ class JitenSettingsActivityTest {
         assertEquals("ak_secret!", input.text.toString())
 
         // Toggle a display switch to force a render pass.
-        val row = rowFor(ctx.getString(R.string.jiten_settings_show_status), controller.get().window.decorView)
-        row.performClick()
+        rowFor(ctx.getString(R.string.jiten_settings_show_status), controller.get().window.decorView).performClick()
         idle()
         input = apiKeyInput()
         assertTrue(

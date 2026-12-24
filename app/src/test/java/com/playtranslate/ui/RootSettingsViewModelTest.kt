@@ -772,23 +772,17 @@ class RootSettingsViewModelTest {
 
     // ── Jiten digest ──────────────────────────────────────────────────────
 
-    @Test fun `jiten cell seeds as setup while no key is saved`() {
-        val vm = RootSettingsViewModel(app)
-        assertEquals(ctx.getString(R.string.settings_jiten_summary_setup), vm.state.value.jitenSummary)
-    }
-
-    @Test fun `jiten summary asks for a deck once a key is saved`() {
+    @Test fun `jiten digest seeds as setup, asks for a deck, and names the selected deck`() {
+        assertEquals(
+            ctx.getString(R.string.settings_jiten_summary_setup),
+            RootSettingsViewModel(app).state.value.jitenSummary,
+        )
         val prefs = Prefs(ctx, TestSecretCodec())
         assertTrue(prefs.replaceJitenAccount("ak_test", -1, ""))
         assertEquals(
             ctx.getString(R.string.settings_jiten_summary_no_deck),
             jitenSettingsSummary(prefs, ctx),
         )
-    }
-
-    @Test fun `jiten summary names the selected deck`() {
-        val prefs = Prefs(ctx, TestSecretCodec())
-        assertTrue(prefs.replaceJitenAccount("ak_test", -1, ""))
         prefs.jitenDeckId = 7
         prefs.jitenDeckName = "Mining"
         prefs.jitenDeckIsActive = true

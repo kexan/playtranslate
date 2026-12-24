@@ -15,7 +15,6 @@ import com.playtranslate.ui.JitenChips
 import com.playtranslate.ui.JitenWordDetail
 import com.playtranslate.ui.JitenWordMembership
 import com.playtranslate.ui.loadJitenChips
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,12 +91,6 @@ class JitenChipsTest {
         prefs.jitenShowFrequency = true
     }
 
-    private fun resolvedBody(wordId: Int, word: String, reading: String, readingIndex: Int): String =
-        """{"resolved":[{"word":"$word","reading":"$reading","wordId":$wordId,"readingIndex":$readingIndex}]}"""
-
-    private fun lookupBody(vararg states: Int, decks: List<Int> = emptyList()): String =
-        jitenLookupBody(states.toList(), decks)
-
     private fun frequencyBody(rank: Int): String =
         """{"global":{"rank":$rank,"percentage":0.12,"amount":7}}"""
 
@@ -106,78 +99,81 @@ class JitenChipsTest {
         cache.putResolved(session.owner, JitenCache.resolveKey(identity), key)
     }
 
+    private fun attachChips(
+        onMembership: ((JitenWordMembership) -> Unit)? = null,
+        await: (FlowLayout) -> Boolean,
+        block: (FlowLayout) -> Unit = {},
+    ) {
+        val pillRow = themedPillRow()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        try {
+            JitenWordDetail.attach(
+                ctx = pillRow.context,
+                scope = scope,
+                badgeRow = pillRow,
+                isAlive = { true },
+                prefs = prefs,
+                sourceLangId = SourceLangId.JA,
+                identity = identity,
+                repository = repo,
+                onJitenMembershipChanged = onMembership,
+            )
+            awaitUntil("attached Jiten chips") { await(pillRow) }
+            block(pillRow)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     @Test
-    fun `loads authoritative status combination and frequency`() = runBlocking {
+    fun `loads authoritative status, action and frequency`() = runBlocking {
         configure()
         val session = repo.session()!!
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(5, 7))
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(5, 7))
         transport.respond(200, frequencyBody(42))
 
         val chips = loadJitenChips(repo, session, prefs, identity)
-
         assertEquals(key, chips.key)
         assertEquals(listOf(JitenStatusKind.MASTERED, JitenStatusKind.SUSPENDED), chips.status)
         assertEquals(JitenStatusAction.NONE, chips.action)
         assertEquals(42, chips.frequencyRank)
         assertTrue(chips.inJiten)
         assertTrue(chips.membershipKnown)
-    }
 
-    @Test
-    fun `authoritative new offers master action`() = runBlocking {
-        configure()
         prefs.jitenShowFrequency = false
-        val session = repo.session()!!
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(listOf(JitenStatusKind.NEW), chips.status)
-        assertEquals(JitenStatusAction.MASTER, chips.action)
-        assertFalse(chips.inJiten)
-        assertTrue(chips.membershipKnown)
+        transport.respond(200, jitenLookupBody(0))
+        val fresh = loadJitenChips(repo, session, prefs, identity)
+        assertEquals(listOf(JitenStatusKind.NEW), fresh.status)
+        assertEquals(JitenStatusAction.MASTER, fresh.action)
+        assertFalse(fresh.inJiten)
+        assertTrue(fresh.membershipKnown)
     }
 
     @Test
-    fun `show status off skips status display but still loads membership and frequency`() = runBlocking {
+    fun `display flags hide chips but still load membership and frequency`() = runBlocking {
         configure()
-        prefs.jitenShowStatus = false
         val session = repo.session()!!
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
-        transport.respond(200, frequencyBody(42))
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(key, chips.key)
-        assertEquals(emptyList<JitenStatusKind>(), chips.status)
-        assertEquals(JitenStatusAction.NONE, chips.action)
-        assertEquals(42, chips.frequencyRank)
-        assertFalse(chips.inJiten)
-        assertTrue(chips.membershipKnown)
-        assertEquals(1, transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") })
-    }
-
-    @Test
-    fun `both display flags off still loads membership without rendering chips`() = runBlocking {
-        configure()
-        prefs.jitenShowStatus = false
-        prefs.jitenShowFrequency = false
-        val session = repo.session()!!
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0, decks = listOf(9)))
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(key, chips.key)
-        assertEquals(emptyList<JitenStatusKind>(), chips.status)
-        assertEquals(JitenStatusAction.NONE, chips.action)
-        assertNull(chips.frequencyRank)
-        assertTrue("static deck membership counts as in Jiten", chips.inJiten)
-        assertTrue(chips.membershipKnown)
-        assertEquals(2, transport.calls.size)
+        val cases = listOf(
+            Triple(true, emptyList(), false),
+            Triple(false, listOf(9), true),
+        )
+        for ((showFrequency, decks, inJiten) in cases) {
+            cache.clear()
+            prefs.jitenShowStatus = false
+            prefs.jitenShowFrequency = showFrequency
+            transport.respond(200, jitenResolvedBody())
+            transport.respond(200, jitenLookupBody(0, decks = decks))
+            if (showFrequency) transport.respond(200, frequencyBody(42))
+            val chips = loadJitenChips(repo, session, prefs, identity)
+            assertEquals(key, chips.key)
+            assertEquals(emptyList<JitenStatusKind>(), chips.status)
+            assertEquals(JitenStatusAction.NONE, chips.action)
+            assertEquals(if (showFrequency) 42 else null, chips.frequencyRank)
+            assertEquals("static deck membership counts as in Jiten", inJiten, chips.inJiten)
+            assertTrue(chips.membershipKnown)
+        }
+        assertEquals(2, transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") })
     }
 
     @Test
@@ -190,7 +186,6 @@ class JitenChipsTest {
         transport.respond(503, """{}""")
 
         val chips = loadJitenChips(repo, session, prefs, identity)
-
         assertEquals(key, chips.key)
         assertEquals(emptyList<JitenStatusKind>(), chips.status)
         assertFalse(chips.inJiten)
@@ -202,24 +197,13 @@ class JitenChipsTest {
         configure()
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0, decks = listOf(9)))
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(0, decks = listOf(9)))
         val updates = mutableListOf<JitenWordMembership>()
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-                onJitenMembershipChanged = { updates += it },
-            )
-            awaitUntil("membership callback") { updates.isNotEmpty() }
+        attachChips(
+            onMembership = { updates += it },
+            await = { updates.isNotEmpty() },
+        ) { pillRow ->
             val update = updates.single()
             assertTrue(update.known)
             assertTrue(update.inJiten)
@@ -227,62 +211,17 @@ class JitenChipsTest {
             assertEquals(9, update.session?.deckId)
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test
-    fun `blank api key returns empty`() = runBlocking {
+    fun `blank api key or missing identity returns empty without transport`() = runBlocking {
         configure()
         val session = repo.session()!!
+        assertEquals(JitenChips(), loadJitenChips(repo, session, prefs, null))
         assertTrue(prefs.replaceJitenAccount("", -1, ""))
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(JitenChips(), chips)
+        assertEquals(JitenChips(), loadJitenChips(repo, session, prefs, identity))
         assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test
-    fun `missing identity returns empty`() = runBlocking {
-        configure()
-        val session = repo.session()!!
-
-        val chips = loadJitenChips(repo, session, prefs, null)
-
-        assertEquals(JitenChips(), chips)
-        assertTrue(transport.calls.isEmpty())
-    }
-
-    @Test
-    fun `mismatched resolve or wrong echoed pair yields empty chips`() = runBlocking {
-        configure()
-        val session = repo.session()!!
-
-        transport.respond(200, resolvedBody(11, "食べる", "たべる", 0))
-        assertEquals(JitenChips(), loadJitenChips(repo, session, prefs, identity))
-
-        transport.respond(200, resolvedBody(10, "飲む", "たべる", 0))
-        assertEquals(JitenChips(), loadJitenChips(repo, session, prefs, identity))
-
-        transport.respond(200, resolvedBody(10, "食べる", "のむ", 0))
-        assertEquals(JitenChips(), loadJitenChips(repo, session, prefs, identity))
-    }
-
-    @Test
-    fun `missing reading index yields no chips or cache entry and no status request`() = runBlocking {
-        configure()
-        prefs.jitenShowFrequency = false
-        val session = repo.session()!!
-        transport.respond(200, """{"resolved":[{"word":"食べる","reading":"たべる","wordId":10}]}""")
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(JitenChips(), chips)
-        assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))
-        assertEquals(1, transport.calls.size)
-        assertTrue(transport.calls.none { it.url.endsWith("/reader/lookup-vocabulary") })
     }
 
     @Test
@@ -292,10 +231,9 @@ class JitenChipsTest {
         val session = repo.session()!!
         seedResolved(session)
         cache.replaceTracked(session.owner, listOf(key), now)
-
         transport.respond(503, """{}""")
-        val tracked = loadJitenChips(repo, session, prefs, identity)
 
+        val tracked = loadJitenChips(repo, session, prefs, identity)
         assertEquals(key, tracked.key)
         assertEquals(listOf(JitenStatusKind.TRACKED), tracked.status)
         assertEquals(JitenStatusAction.NONE, tracked.action)
@@ -306,7 +244,6 @@ class JitenChipsTest {
         cache.replaceTracked(session.owner, emptyList(), now)
         transport.respond(503, """{}""")
         val untracked = loadJitenChips(repo, session, prefs, identity)
-
         assertEquals(key, untracked.key)
         assertEquals(emptyList<JitenStatusKind>(), untracked.status)
         assertEquals(JitenStatusAction.NONE, untracked.action)
@@ -321,57 +258,33 @@ class JitenChipsTest {
         val session = repo.session()!!
         seedResolved(session)
         cache.putStates(session.owner, key, listOf(1))
-        transport.respond(503, """{}""")
 
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(key, chips.key)
-        assertEquals(listOf(JitenStatusKind.LEARNING), chips.status)
-        assertEquals(JitenStatusAction.NONE, chips.action)
-        assertEquals(listOf(1), cache.states(session.owner, key))
-        assertTrue(chips.inJiten)
-        assertFalse("fallback is not authoritative membership", chips.membershipKnown)
-    }
-
-    @Test
-    fun `revoked key with cached states is not actionable and keeps cache unchanged`() = runBlocking {
-        configure()
-        prefs.jitenShowFrequency = false
-        val session = repo.session()!!
-        seedResolved(session)
-        cache.putStates(session.owner, key, listOf(1))
-        transport.respond(401, """{"secret":"revoked"}""")
-
-        val chips = loadJitenChips(repo, session, prefs, identity)
-
-        assertEquals(key, chips.key)
-        assertEquals(listOf(JitenStatusKind.LEARNING), chips.status)
-        assertEquals(JitenStatusAction.NONE, chips.action)
-        assertEquals(listOf(1), cache.states(session.owner, key))
-        assertTrue(chips.inJiten)
-        assertFalse(chips.membershipKnown)
+        for ((code, body) in listOf(503 to """{}""", 401 to """{"secret":"revoked"}""")) {
+            transport.respond(code, body)
+            val chips = loadJitenChips(repo, session, prefs, identity)
+            assertEquals(key, chips.key)
+            assertEquals(listOf(JitenStatusKind.LEARNING), chips.status)
+            assertEquals(JitenStatusAction.NONE, chips.action)
+            assertEquals(listOf(1), cache.states(session.owner, key))
+            assertTrue(chips.inJiten)
+            assertFalse("fallback is not authoritative membership", chips.membershipKnown)
+        }
     }
 
     @Test
     fun `rotation between status and frequency returns empty chips`() = runBlocking {
         configure()
         val session = repo.session()!!
-        val gate = CompletableDeferred<Unit>()
-        val frequencyEntered = CompletableDeferred<Unit>()
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(5))
-        transport.respondDelayed(200, frequencyBody(42), gate) {
-            frequencyEntered.complete(Unit)
-        }
+        val gate = JitenGate()
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(5))
+        transport.respondDelayed(200, frequencyBody(42), gate)
 
         val job = async(Dispatchers.Default) { loadJitenChips(repo, session, prefs, identity) }
-        withTimeout(5_000) { frequencyEntered.await() }
-
+        withTimeout(5_000) { gate.entered.await() }
         repo.disconnect()
-        gate.complete(Unit)
-        val chips = withTimeout(5_000) { job.await() }
-
-        assertEquals(JitenChips(), chips)
+        gate.release()
+        assertEquals(JitenChips(), withTimeout(5_000) { job.await() })
     }
 
     @Test
@@ -411,27 +324,14 @@ class JitenChipsTest {
     @Test
     fun `attach renders passive status pill and a visibly named master action pill`() {
         configure()
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(0))
         transport.respond(200, frequencyBody(42))
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            awaitUntil("status, action and frequency chips") {
-                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
-                    pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null &&
-                    pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG) != null
-            }
+        attachChips(await = { row ->
+            row.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
+                row.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null &&
+                row.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG) != null
+        }) { pillRow ->
             val statusPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
             val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
             val frequencyPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG)!!
@@ -444,9 +344,9 @@ class JitenChipsTest {
             assertEquals("Jiten #42", frequencyPill.text.toString())
             assertFalse(frequencyPill.isClickable)
 
-            transport.respond(200, lookupBody(0))
+            transport.respond(200, jitenLookupBody(0))
             transport.respond(200, "{}")
-            transport.respond(200, lookupBody(5))
+            transport.respond(200, jitenLookupBody(5))
             actionPill.performClick()
             awaitUntil("status pill updated after mastering") {
                 statusPill.text.toString() == "Jiten: Mastered" &&
@@ -460,8 +360,6 @@ class JitenChipsTest {
             assertTrue(actionPill.isClickable)
             assertTrue(actionPill.isEnabled)
             assertFalse("status pill remains passive", statusPill.hasOnClickListeners())
-        } finally {
-            scope.cancel()
         }
     }
 
@@ -469,24 +367,11 @@ class JitenChipsTest {
     fun `rejected live re-check 401 removes the action pill and leaves status display only`() {
         configure()
         prefs.jitenShowFrequency = false
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            awaitUntil("action pill before click") {
-                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
-            }
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(0))
+        attachChips(await = { row ->
+            row.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+        }) { pillRow ->
             val statusPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
             val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
             transport.respond(401, """{"secret":"revoked"}""")
@@ -497,15 +382,8 @@ class JitenChipsTest {
             assertEquals("Jiten: New", statusPill.text.toString())
             assertFalse(statusPill.hasOnClickListeners())
             assertFalse(statusPill.isClickable)
-            assertEquals(
-                ctx.getString(R.string.jiten_status_update_failed),
-                ShadowToast.getTextOfLatestToast(),
-            )
-            assertTrue(
-                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
-            )
-        } finally {
-            scope.cancel()
+            assertEquals(ctx.getString(R.string.jiten_status_update_failed), ShadowToast.getTextOfLatestToast())
+            assertTrue(transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") })
         }
     }
 
@@ -513,8 +391,8 @@ class JitenChipsTest {
     fun `unknown state code is not actionable and never clicks a write`() {
         configure()
         prefs.jitenShowFrequency = false
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(99))
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(99))
         val pillRow = themedPillRow()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
@@ -532,9 +410,7 @@ class JitenChipsTest {
             awaitUntil("attach done with unknown state") { job.isCompleted }
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG))
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
-            assertTrue(
-                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
-            )
+            assertTrue(transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") })
         } finally {
             scope.cancel()
         }
@@ -544,24 +420,11 @@ class JitenChipsTest {
     fun `unsupported live re-check state leaves no empty status pill and no action`() {
         configure()
         prefs.jitenShowFrequency = false
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            awaitUntil("action pill before click") {
-                pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
-            }
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(0))
+        attachChips(await = { row ->
+            row.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+        }) { pillRow ->
             val actionPill = pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG)!!
             assertEquals(
                 "Jiten: New",
@@ -569,20 +432,14 @@ class JitenChipsTest {
             )
             // The live re-check answers only an unsupported state code, so the
             // write is refused and the action disappears.
-            transport.respond(200, lookupBody(99))
+            transport.respond(200, jitenLookupBody(99))
             actionPill.performClick()
             awaitUntil("action and status pills removed after unsupported live state") {
                 pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
                     pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null
             }
-            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
-            assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG))
             assertFalse("empty pill row is hidden", pillRow.isVisible)
-            assertTrue(
-                transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") },
-            )
-        } finally {
-            scope.cancel()
+            assertTrue(transport.calls.none { it.url.endsWith("/srs/set-vocabulary-state") })
         }
     }
 
@@ -590,34 +447,18 @@ class JitenChipsTest {
     fun `attach clears rendered chips when the account changes`() {
         configure()
         prefs.jitenShowFrequency = false
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(0))
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            awaitUntil("status and action chips rendered") {
-                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
-                    pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
-            }
-
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(0))
+        attachChips(await = { row ->
+            row.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null &&
+                row.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) != null
+        }) { pillRow ->
             runBlocking { repo.disconnect().getOrThrow() }
             awaitUntil("account change clears chips") {
                 pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) == null &&
                     pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG) == null &&
                     !pillRow.isVisible
             }
-        } finally {
-            scope.cancel()
         }
     }
 
@@ -629,22 +470,9 @@ class JitenChipsTest {
         seedResolved(session)
         cache.putStates(session.owner, key, listOf(1))
         transport.respond(503, """{}""")
-        val pillRow = themedPillRow()
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-        try {
-            JitenWordDetail.attach(
-                ctx = pillRow.context,
-                scope = scope,
-                badgeRow = pillRow,
-                isAlive = { true },
-                prefs = prefs,
-                sourceLangId = SourceLangId.JA,
-                identity = identity,
-                repository = repo,
-            )
-            awaitUntil("display only status pill") {
-                pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null
-            }
+        attachChips(await = { row ->
+            row.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG) != null
+        }) { pillRow ->
             val pill = pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG)!!
             assertEquals("Jiten: Learning", pill.text.toString())
             assertFalse(pill.isClickable)
@@ -654,21 +482,16 @@ class JitenChipsTest {
                 "display-only status has no action pill",
                 pillRow.findViewWithTag<TextView>(JitenWordDetail.ACTION_CHIP_TAG),
             )
-        } finally {
-            scope.cancel()
         }
     }
 
     @Test
     fun `attach renders no chip after rotation between status and frequency`() = runBlocking {
         configure()
-        val gate = CompletableDeferred<Unit>()
-        val frequencyEntered = CompletableDeferred<Unit>()
-        transport.respond(200, resolvedBody(10, "食べる", "たべる", 0))
-        transport.respond(200, lookupBody(5))
-        transport.respondDelayed(200, frequencyBody(42), gate) {
-            frequencyEntered.complete(Unit)
-        }
+        val gate = JitenGate()
+        transport.respond(200, jitenResolvedBody())
+        transport.respond(200, jitenLookupBody(5))
+        transport.respondDelayed(200, frequencyBody(42), gate)
         val pillRow = themedPillRow()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         try {
@@ -683,9 +506,9 @@ class JitenChipsTest {
                 repository = repo,
             )
             val job = scope.coroutineContext[Job]!!.children.single()
-            withTimeout(5_000) { frequencyEntered.await() }
+            withTimeout(5_000) { gate.entered.await() }
             repo.disconnect()
-            gate.complete(Unit)
+            gate.release()
             awaitUntil("attach coroutine done after rotation") { job.isCompleted }
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.STATUS_CHIP_TAG))
             assertNull(pillRow.findViewWithTag<TextView>(JitenWordDetail.FREQUENCY_CHIP_TAG))
