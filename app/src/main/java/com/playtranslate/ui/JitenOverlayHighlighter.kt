@@ -25,17 +25,14 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withContext
 
-/** JitenReader's default palette: purple new, amber learning, red due, and
- *  a dimmed neutral for blacklisted/suspended words. Everything else
- *  (mature, mastered, redundant, tracked, unknown) has no style. */
+/** JitenReader palette: purple new, amber learning, red due, dimmed neutral
+ *  for blacklisted/suspended; all other states have no style. */
 internal const val JITEN_COLOR_NEW: Int = 0xFFA566EF.toInt()
 internal const val JITEN_COLOR_LEARNING: Int = 0xFFD08700.toInt()
 internal const val JITEN_COLOR_DUE: Int = 0xFFFF4500.toInt()
 internal const val JITEN_COLOR_MUTED: Int = 0x80808080.toInt()
 
-/** The highlight color for a word's Jiten [kinds], or null when it has no
- *  style. Combined states follow the same priority JitenReader gives them:
- *  dimmed blacklisted/suspended, then due, then new, then learning. */
+/** Priority: blacklisted/suspended, due, new, learning; null if unstyled. */
 internal fun jitenBoxHighlightColor(kinds: List<JitenStatusKind>): Int? = when {
     JitenStatusKind.BLACKLISTED in kinds || JitenStatusKind.SUSPENDED in kinds ->
         JITEN_COLOR_MUTED
@@ -48,17 +45,14 @@ internal fun jitenBoxHighlightColor(kinds: List<JitenStatusKind>): Int? = when {
 internal fun jitenBoxHighlightColor(states: List<Int>?, tracked: Boolean): Int? =
     jitenBoxHighlightColor(jitenStatusKinds(states, tracked))
 
-/** Which surface's highlight toggle and marker the highlighter serves: the
- *  game-screen Definitions overlay, or the in-app source text. */
+/** Which surface's toggle/marker the highlighter serves: overlay or source. */
 internal enum class JitenHighlightSurface {
     OVERLAY,
     SOURCE,
 }
 
-/** Outcome of validating a per-word highlight update: allowed to paint,
- *  confirmed ineligible display (clear), stale producing account session,
- *  or unknown because preferences/account state could not be read. Stale and
- *  unknown rejections are no-ops and never clear another update's colors. */
+/** Per-word update validation: ALLOWED paints, INELIGIBLE clears, and
+ *  STALE_SESSION/UNKNOWN are no-ops that never clear another update. */
 internal enum class JitenUpdateCheck {
     ALLOWED,
     INELIGIBLE,
@@ -66,16 +60,22 @@ internal enum class JitenUpdateCheck {
     UNKNOWN,
 }
 
-/**
- * One highlight load's colors, plus whether the Jiten palette is active
- * (eligible and current) or the surface should fall back to plain accent
- * markers, each box slot's Jiten identity for identity-bound per-word
- * updates, and a check that the account session and eligibility they were
- * resolved under are still current at publication. [isCurrent] is false for
- * [EMPTY] and catches non-cancellation failures. A result built with colors
- * defaults to an active palette; an authoritative all-neutral result passes
- * `paletteActive = true` with no colors.
- */
+/** One highlight load's colors and identities; [paletteActive] says whether
+ *  the palette or fallback markers draw, and [isCurrent] revalidates the
+ *  eligibility/session at publication (false on EMPTY/non-cancellation
+ *  failure). An all-neutral authoritative load passes paletteActive=true. */
+internal abstract class JitenCurrentResult(
+    private val current: suspend () -> Boolean,
+) {
+    suspend fun isCurrent(): Boolean = try {
+        current()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        false
+    }
+}
+
 internal class JitenHighlightResult(
     val colors: Map<Pair<Int, Int>, Int>,
     val paletteActive: Boolean = colors.isNotEmpty(),
@@ -83,56 +83,29 @@ internal class JitenHighlightResult(
      *  `(lineIndex, tokenIndex)`, so an immediate review/add update recolors
      *  only the exact identity's slots. */
     val identitiesBySlot: Map<Pair<Int, Int>, JitenWordIdentity> = emptyMap(),
-    private val current: suspend () -> Boolean = { false },
-) {
-    suspend fun isCurrent(): Boolean = try {
-        current()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        false
-    }
-
+    current: suspend () -> Boolean = { false },
+) : JitenCurrentResult(current) {
     companion object {
         val EMPTY = JitenHighlightResult(emptyMap(), paletteActive = false)
     }
 }
 
-/**
- * One source-text highlight load's colors, keyed by char range in the
- * displayed source text, plus the same publication-time eligibility/account
- * check as [JitenHighlightResult].
- */
+/** Source-text load's colors by char range, with the same publication check. */
 internal class JitenSpanHighlightResult(
     val colors: Map<IntRange, Int>,
     /** The Jiten identity each claimed span range was resolved under, for
      *  matching a reviewed/added identity to only the spans it colors. */
     val rangesByIdentity: Map<JitenWordIdentity, List<IntRange>> = emptyMap(),
-    private val current: suspend () -> Boolean = { false },
-) {
-    suspend fun isCurrent(): Boolean = try {
-        current()
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Throwable) {
-        false
-    }
-
+    current: suspend () -> Boolean = { false },
+) : JitenCurrentResult(current) {
     companion object {
         val EMPTY = JitenSpanHighlightResult(emptyMap())
     }
 }
 
-/**
- * Resolves the Jiten status of the words boxed in a Definitions capture and
- * returns the outline color (keyed by `(lineIndex, tokenIndex)`) for the
- * states JitenReader paints. The local dictionary gives each token its
- * identity (the same identity the word detail and drag lens use), and the
- * repository resolves and reads the states in batches. Non-JA captures, an
- * unconfigured key, the surface highlight toggle being off,
- * non-authoritative/failed state reads, and every failure degrade to no
- * highlights; cancellation still propagates.
- */
+/** Resolves boxed tokens' Jiten states in batches and returns their outline
+ *  colors; inactive/unconfigured/non-authoritative/failed loads degrade to
+ *  no highlights, cancellation propagates. */
 internal class JitenOverlayHighlighter(
     context: Context,
     private val prefs: Prefs = Prefs(context),
@@ -166,16 +139,11 @@ internal class JitenOverlayHighlighter(
     suspend fun isEligible(sourceLangId: SourceLangId): Boolean =
         eligibility(sourceLangId) == Eligibility.ELIGIBLE
 
-    /** Eligibility plus the producing operation's account [session] still
-     *  current: whether a per-word highlight update may paint. Never
-     *  validates against a different session just because it is current. */
+    /** Eligibility plus the producing operation's [session] still current. */
     suspend fun isCurrent(sourceLangId: SourceLangId, session: JitenSession): Boolean =
         updateCheck(sourceLangId, session) == JitenUpdateCheck.ALLOWED
 
-    /** Eligibility and producing-session status for a per-word update: a
-     *  stale session or an unreadable preference/account check is distinct
-     *  from a confirmed inactive Jiten display so rejecting it cannot clear
-     *  another account's valid colors. */
+    /** Stale/unknown rejections stay distinct from confirmed inactive display. */
     suspend fun updateCheck(sourceLangId: SourceLangId, session: JitenSession): JitenUpdateCheck {
         return when (eligibility(sourceLangId)) {
             Eligibility.INELIGIBLE -> JitenUpdateCheck.INELIGIBLE
@@ -195,9 +163,7 @@ internal class JitenOverlayHighlighter(
         }
     }
 
-    /** Emits when highlights may need clearing: a Jiten account change and
-     *  the given surface's highlight toggle/API key preference changing. The
-     *  initial flow states are dropped as a seed, not a change. */
+    /** Account changes and this surface's toggle/API key changes, seeded. */
     fun changes(
         sourceLangId: SourceLangId,
         surface: JitenHighlightSurface = this.surface,
@@ -223,20 +189,62 @@ internal class JitenOverlayHighlighter(
         )
     }
 
+    private suspend fun <T> guarded(logMessage: String, fallback: T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Log.w(TAG, "$logMessage: ${e.javaClass.simpleName}")
+            fallback
+        }
+
     suspend fun highlights(
         sourceLangId: SourceLangId,
         lines: List<OcrManager.OcrLine>,
         tokens: List<List<TokenSpan>>,
-    ): JitenHighlightResult {
-        return try {
-            if (!isEligible(sourceLangId)) return JitenHighlightResult.EMPTY
-            withContext(Dispatchers.IO) { load(sourceLangId, lines, tokens) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.w(TAG, "Jiten highlights unavailable: ${e.javaClass.simpleName}")
-            JitenHighlightResult.EMPTY
+    ): JitenHighlightResult = guarded("Jiten highlights unavailable", JitenHighlightResult.EMPTY) {
+        if (!isEligible(sourceLangId)) return@guarded JitenHighlightResult.EMPTY
+        withContext(Dispatchers.IO) { load(sourceLangId, lines, tokens) }
+    }
+
+    private class LookupCaches {
+        val entries = HashMap<Pair<String, String?>, DictionaryEntry?>()
+        val identities = HashMap<Triple<String, String, String?>, JitenWordIdentity?>()
+    }
+
+    private suspend fun cachedEntry(
+        sourceLangId: SourceLangId,
+        lookupForm: String,
+        reading: String?,
+        caches: LookupCaches,
+    ): DictionaryEntry? {
+        val key = lookupForm to reading
+        if (caches.entries.containsKey(key)) return caches.entries[key]
+        return lookupEntry(sourceLangId, lookupForm, reading).also { caches.entries[key] = it }
+    }
+
+    private suspend fun cachedIdentity(
+        sourceLangId: SourceLangId,
+        surface: String,
+        headword: String,
+        displayWord: String,
+        lookupForm: String,
+        reading: String?,
+        caches: LookupCaches,
+    ): JitenWordIdentity? {
+        val key = Triple(surface, lookupForm, reading)
+        if (caches.identities.containsKey(key)) return caches.identities[key]
+        val entry = cachedEntry(sourceLangId, lookupForm, reading, caches)
+        val identity = entry?.let { e ->
+            val display = e.headwordDisplay(
+                e.selectHeadword(headword, lookupForm, reading),
+                displayWord,
+            )
+            jitenDisplayedWordIdentity(e, display, lookupForm, reading, surface)
         }
+        caches.identities[key] = identity
+        return identity
     }
 
     private suspend fun load(
@@ -244,8 +252,7 @@ internal class JitenOverlayHighlighter(
         lines: List<OcrManager.OcrLine>,
         tokens: List<List<TokenSpan>>,
     ): JitenHighlightResult {
-        val entryCache = HashMap<Pair<String, String?>, DictionaryEntry?>()
-        val identityCache = HashMap<Triple<String, String, String?>, JitenWordIdentity?>()
+        val caches = LookupCaches()
         val slotsByIdentity = LinkedHashMap<JitenWordIdentity, MutableList<Pair<Int, Int>>>()
 
         for (lineIndex in lines.indices) {
@@ -253,28 +260,15 @@ internal class JitenOverlayHighlighter(
             for (tokenIndex in lineTokens.indices) {
                 val token = lineTokens[tokenIndex]
                 val reading = token.reading?.ifBlank { null }
-                val lookupKey = token.lookupForm to reading
-                val entry = if (entryCache.containsKey(lookupKey)) {
-                    entryCache[lookupKey]
-                } else {
-                    val found = lookupEntry(sourceLangId, token.lookupForm, reading)
-                    entryCache[lookupKey] = found
-                    found
-                }
-                val identityKey = Triple(token.surface, token.lookupForm, reading)
-                val identity = if (identityCache.containsKey(identityKey)) {
-                    identityCache[identityKey]
-                } else {
-                    val computed = entry?.let { e ->
-                        val display = e.headwordDisplay(
-                            e.selectHeadword(token.surface, token.lookupForm, reading),
-                            token.surface,
-                        )
-                        jitenDisplayedWordIdentity(e, display, token.lookupForm, reading, token.surface)
-                    }
-                    identityCache[identityKey] = computed
-                    computed
-                } ?: continue
+                val identity = cachedIdentity(
+                    sourceLangId,
+                    surface = token.surface,
+                    headword = token.surface,
+                    displayWord = token.surface,
+                    lookupForm = token.lookupForm,
+                    reading = reading,
+                    caches = caches,
+                ) ?: continue
                 slotsByIdentity.getOrPut(identity) { mutableListOf() }
                     .add(lineIndex to tokenIndex)
             }
@@ -306,9 +300,7 @@ internal class JitenOverlayHighlighter(
             val color = jitenBoxHighlightColor(snapshot.states, snapshot.tracked) ?: continue
             for (slot in slots) colors[slot] = color
         }
-        // No authoritative state was read (resolver/state failure or stale
-        // cache): Jiten styling is unavailable, so the overlay falls back to
-        // plain accent markers for every word.
+        // No authoritative state: fall back to plain accent markers.
         if (!authoritative) return JitenHighlightResult.EMPTY
         return JitenHighlightResult(
             colors = colors,
@@ -319,101 +311,55 @@ internal class JitenOverlayHighlighter(
         }
     }
 
-    /**
-     * The same JitenReader palette for the in-app source text's tap spans:
-     * resolves each span's lookup identity through the local dictionary from
-     * the tap span's lookup form and resolved span reading (the same identity
-     * [SourceWordLookup.resolveAt] gives the lens row), batches the repository
-     * reads, and returns colors keyed by the span's char range in the
-     * displayed text. Only styled states get a color; neutral/unstyled spans
-     * paint nothing. An eligible, session-current classification returns
-     * [JitenSpanHighlightResult.rangesByIdentity] (and isCurrent true) even
-     * when colors are empty, including non-authoritative snapshots or a
-     * failed/empty resolve, so the caller keeps newer per-word overrides
-     * merged over it. Stale sessions and ineligible surfaces stay empty.
-     * Every guard and failure matches [highlights]; cancellation propagates.
-     */
+    /** Span palette: dictionary identities -> batched colors by char range.
+     *  Only styled states color; an eligible current classification keeps
+     *  [JitenSpanHighlightResult.rangesByIdentity] even when colors are empty
+     *  (non-authoritative/failed resolve) so newer overrides stay merged. */
     suspend fun highlightsForSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
-    ): JitenSpanHighlightResult {
-        return try {
-            if (!isEligible(sourceLangId)) return JitenSpanHighlightResult.EMPTY
+    ): JitenSpanHighlightResult =
+        guarded("Jiten source highlights unavailable", JitenSpanHighlightResult.EMPTY) {
+            if (!isEligible(sourceLangId)) return@guarded JitenSpanHighlightResult.EMPTY
             withContext(Dispatchers.IO) { loadSpans(sourceLangId, spans) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.w(TAG, "Jiten source highlights unavailable: ${e.javaClass.simpleName}")
-            JitenSpanHighlightResult.EMPTY
         }
-    }
 
-    /** The identity -> ranges classification for [spans], computed from the
-     *  local dictionary without touching Jiten: lets an immediate per-word
-     *  review/add update land while a batch color load is still in flight. */
+    /** Local identity -> ranges classification for immediate updates while a
+     *  batch color load is still in flight. */
     suspend fun rangesByIdentityForSpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
     ): Map<JitenWordIdentity, List<IntRange>> {
         if (spans.isEmpty()) return emptyMap()
-        return try {
-            withContext(Dispatchers.IO) { classifySpans(sourceLangId, spans).rangesByIdentity }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Log.w(TAG, "Jiten span identities unavailable: ${e.javaClass.simpleName}")
-            emptyMap()
+        return guarded("Jiten span identities unavailable", emptyMap()) {
+            withContext(Dispatchers.IO) { classifySpans(sourceLangId, spans) }
         }
     }
-
-    private class ClassifiedSpans(
-        val claimedRanges: List<IntRange>,
-        val rangesByIdentity: Map<JitenWordIdentity, List<IntRange>>,
-    )
 
     private suspend fun classifySpans(
         sourceLangId: SourceLangId,
         spans: List<SourceWordLookup.TapSpan>,
-    ): ClassifiedSpans {
-        val entryCache = HashMap<Pair<String, String?>, DictionaryEntry?>()
-        val identityCache = HashMap<Triple<String, String, String?>, JitenWordIdentity?>()
+    ): Map<JitenWordIdentity, List<IntRange>> {
+        val caches = LookupCaches()
         val rangesByIdentity = LinkedHashMap<JitenWordIdentity, MutableList<IntRange>>()
-        val claimedRanges = LinkedHashSet<IntRange>()
+        val claimedRanges = HashSet<IntRange>()
 
         for (span in spans) {
             if (span.range.isEmpty() || span.range in claimedRanges) continue
             claimedRanges.add(span.range)
             val reading = span.reading.ifEmpty { null }
-            val surface = span.token.surface
-            val lookupForm = span.lookupForm
-            val lookupKey = lookupForm to reading
-            val entry = if (entryCache.containsKey(lookupKey)) {
-                entryCache[lookupKey]
-            } else {
-                val found = lookupEntry(sourceLangId, lookupForm, reading)
-                entryCache[lookupKey] = found
-                found
-            }
-            val identityKey = Triple(surface, lookupForm, reading)
-            val identity = if (identityCache.containsKey(identityKey)) {
-                identityCache[identityKey]
-            } else {
-                val computed = entry?.let { e ->
-                    val display = e.headwordDisplay(
-                        e.selectHeadword(lookupForm, lookupForm, reading),
-                        lookupForm,
-                    )
-                    jitenDisplayedWordIdentity(e, display, lookupForm, reading, surface)
-                }
-                identityCache[identityKey] = computed
-                computed
-            } ?: continue
+            val identity = cachedIdentity(
+                sourceLangId,
+                surface = span.token.surface,
+                headword = span.lookupForm,
+                displayWord = span.lookupForm,
+                lookupForm = span.lookupForm,
+                reading = reading,
+                caches = caches,
+            ) ?: continue
             rangesByIdentity.getOrPut(identity) { mutableListOf() }.add(span.range)
         }
-        return ClassifiedSpans(
-            claimedRanges.toList(),
-            rangesByIdentity.mapValues { it.value.toList() },
-        )
+        return rangesByIdentity.mapValues { it.value.toList() }
     }
 
     private suspend fun loadSpans(
@@ -421,9 +367,7 @@ internal class JitenOverlayHighlighter(
         spans: List<SourceWordLookup.TapSpan>,
     ): JitenSpanHighlightResult {
         if (spans.isEmpty()) return JitenSpanHighlightResult.EMPTY
-        val classified = classifySpans(sourceLangId, spans)
-        if (classified.claimedRanges.isEmpty()) return JitenSpanHighlightResult.EMPTY
-        val rangesByIdentity = classified.rangesByIdentity
+        val rangesByIdentity = classifySpans(sourceLangId, spans)
         if (rangesByIdentity.isEmpty()) return JitenSpanHighlightResult.EMPTY
         val colors = LinkedHashMap<IntRange, Int>()
 

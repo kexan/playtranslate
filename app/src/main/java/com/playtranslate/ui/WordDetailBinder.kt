@@ -679,11 +679,7 @@ class WordDetailBinder(
                     content.paddingRight,
                     jitenTwoPillsBottomPadding,
                 )
-                if (flow.saving) {
-                    pill.setLoading(true)
-                } else {
-                    pill.setLoading(false)
-                }
+                pill.setLoading(flow.saving)
             } else {
                 btnAddJiten.isVisible = false
                 pill.setLoading(false)
@@ -705,7 +701,6 @@ class WordDetailBinder(
         )
         flowRef = jitenFlow
         jitenSaveFlow = jitenFlow
-
 
         // Configure the overlay headword up front so the typeface and
         // pivot are right before the first measure. The text starts as
@@ -936,11 +931,7 @@ class WordDetailBinder(
                         // this eligible pill, and the sentence, synchronously
                         // on main; never resolve a fresh session inside the
                         // coroutine.
-                        val boundSession = membership.session ?: run {
-                            jitenFlow.resetMembership()
-                            renderJitenSavePill()
-                            return@setOnClickListener
-                        }
+                        val boundSession = membership.session ?: return@setOnClickListener
                         val priorMembership = membership
                         val sentence = ankiSentence().original
                         jitenFlow.startSave(

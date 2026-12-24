@@ -105,7 +105,7 @@ internal class WordLookupSession(
     /** The current token outline colors, keyed by `(lineIndex, tokenIndex)`;
      *  reapplied when [relocate] rebuilds the boxes, and updated by
      *  [updateJitenHighlight]. */
-    private var tokenHighlights: Map<Pair<Int, Int>, Int> = emptyMap()
+    private val tokenHighlights = HashMap<Pair<Int, Int>, Int>()
 
     /** The word surface each highlight belongs to: a color never paints a
      *  different word that shares its slot after a reload. */
@@ -218,17 +218,8 @@ internal class WordLookupSession(
      *  or is another word's now, closes. */
     fun load(lines: List<OcrManager.OcrLine>, screenshotPath: String?, capturedAtMs: Long) {
         job?.cancel()
-        highlightsJob?.cancel()
-        highlightsJob = null
         loadId++
-        highlightEpoch++
-        highlightBatch++
-        tokenHighlights = emptyMap()
-        tokenHighlightSurfaces.clear()
-        tokenHighlightVersions.clear()
-        tokenIdentities.clear()
-        pendingIdentityUpdates.clear()
-        jitenPaletteActive = false
+        resetHighlights()
         this.lines = lines
         lookup.setFrame(screenshotPath, capturedAtMs)
         pending = true
@@ -288,6 +279,19 @@ internal class WordLookupSession(
      *  by [thisLoad], [batchEpoch] and [batchVersion]. Cancels the prior
      *  highlight job; the latest request's result is the only one that may
      *  paint. */
+    private fun resetHighlights() {
+        highlightEpoch++
+        highlightBatch++
+        highlightsJob?.cancel()
+        highlightsJob = null
+        tokenHighlights.clear()
+        tokenHighlightSurfaces.clear()
+        tokenHighlightVersions.clear()
+        tokenIdentities.clear()
+        pendingIdentityUpdates.clear()
+        jitenPaletteActive = false
+    }
+
     private fun requestJitenHighlights(
         thisLoad: Long = loadId,
         batchEpoch: Long = highlightEpoch,
@@ -320,13 +324,11 @@ internal class WordLookupSession(
                 applyHighlights()
                 return@launch
             }
-            val merged = tokenHighlights.toMutableMap()
-            val mergedSurfaces = tokenHighlightSurfaces.toMutableMap()
             for ((key, color) in batch.colors) {
                 if ((tokenHighlightVersions[key] ?: 0L) > batchVersion) continue
                 val surface = batchSurfaces[key] ?: continue
-                merged[key] = color
-                mergedSurfaces[key] = surface
+                tokenHighlights[key] = color
+                tokenHighlightSurfaces[key] = surface
             }
             for ((slot, identity) in batch.identitiesBySlot) {
                 val pending = pendingIdentityUpdates[identity] ?: continue
@@ -336,16 +338,13 @@ internal class WordLookupSession(
                 val surface = batchSurfaces[slot] ?: continue
                 val color = pending.second
                 if (color == null) {
-                    merged.remove(slot)
-                    mergedSurfaces.remove(slot)
+                    tokenHighlights.remove(slot)
+                    tokenHighlightSurfaces.remove(slot)
                 } else {
-                    merged[slot] = color
-                    mergedSurfaces[slot] = surface
+                    tokenHighlights[slot] = color
+                    tokenHighlightSurfaces[slot] = surface
                 }
             }
-            tokenHighlights = merged
-            tokenHighlightSurfaces.clear()
-            tokenHighlightSurfaces.putAll(mergedSurfaces)
             tokenIdentities.clear()
             tokenIdentities.putAll(batch.identitiesBySlot)
             pendingIdentityUpdates.clear()
@@ -465,35 +464,20 @@ internal class WordLookupSession(
             return
         }
         var changed = false
-        var updated: MutableMap<Pair<Int, Int>, Int>? = null
-        var updatedSurfaces: MutableMap<Pair<Int, Int>, String>? = null
         for (box in boxes) {
             val key = box.lineIndex to box.tokenIndex
             if (tokenIdentities[key] != identity) continue
             if ((tokenHighlightVersions[key] ?: 0L) > version) continue
             tokenHighlightVersions[key] = version
             if (color == null) {
-                if (tokenHighlights.containsKey(key) || tokenHighlightSurfaces.containsKey(key)) {
-                    val map = updated ?: tokenHighlights.toMutableMap().also { updated = it }
-                    val surfaces =
-                        updatedSurfaces ?: tokenHighlightSurfaces.toMutableMap().also { updatedSurfaces = it }
-                    map.remove(key)
-                    surfaces.remove(key)
-                    changed = true
-                }
+                val hadColor = tokenHighlights.remove(key) != null
+                val hadSurface = tokenHighlightSurfaces.remove(key) != null
+                if (hadColor || hadSurface) changed = true
             } else if (tokenHighlights[key] != color || tokenHighlightSurfaces[key] != box.surface) {
-                val map = updated ?: tokenHighlights.toMutableMap().also { updated = it }
-                val surfaces =
-                    updatedSurfaces ?: tokenHighlightSurfaces.toMutableMap().also { updatedSurfaces = it }
-                map[key] = color
-                surfaces[key] = box.surface
+                tokenHighlights[key] = color
+                tokenHighlightSurfaces[key] = box.surface
                 changed = true
             }
-        }
-        updated?.let { tokenHighlights = it }
-        updatedSurfaces?.let {
-            tokenHighlightSurfaces.clear()
-            tokenHighlightSurfaces.putAll(it)
         }
         if (changed) applyHighlights()
     }
@@ -513,16 +497,7 @@ internal class WordLookupSession(
      *  leaving the ordinary accent markers for every word. */
     private fun clearJitenHighlights() {
         if (closed) return
-        highlightEpoch++
-        highlightBatch++
-        highlightsJob?.cancel()
-        highlightsJob = null
-        tokenHighlights = emptyMap()
-        tokenHighlightSurfaces.clear()
-        tokenHighlightVersions.clear()
-        tokenIdentities.clear()
-        pendingIdentityUpdates.clear()
-        jitenPaletteActive = false
+        resetHighlights()
         applyHighlights()
     }
 
@@ -721,19 +696,10 @@ internal class WordLookupSession(
         if (closed) return
         closed = true
         loadId++
-        highlightEpoch++
-        highlightBatch++
+        resetHighlights()
         job?.cancel()
-        highlightsJob?.cancel()
-        highlightsJob = null
         changesJob?.cancel()
         changesJob = null
-        tokenHighlights = emptyMap()
-        tokenHighlightSurfaces.clear()
-        tokenHighlightVersions.clear()
-        tokenIdentities.clear()
-        pendingIdentityUpdates.clear()
-        jitenPaletteActive = false
         view.setHighlights(emptyMap(), paletteActive = true)
         pending = false
         lookup.onJitenStateChanged = null

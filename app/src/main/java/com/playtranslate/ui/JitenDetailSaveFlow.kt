@@ -14,12 +14,9 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * The word detail page's Jiten save lifecycle: the membership it renders,
- * the callback gate that keeps a pending write from being reopened by stale
- * reaches, the fresh pre-POST membership/handshake check, and the outcome ->
- * membership transitions. The binder owns only views, loading and toasts.
- */
+/** The word detail page's Jiten save lifecycle: membership, the callback gate
+ *  against stale attach answers, the fresh pre-POST check and outcome
+ *  transitions. The binder owns views, loading and toasts. */
 internal class JitenDetailSaveFlow(
     private val scope: CoroutineScope,
     private val isAlive: () -> Boolean,
@@ -32,14 +29,40 @@ internal class JitenDetailSaveFlow(
     var saving: Boolean = false
         private set
 
-    /** Once an Add tap starts, stale attach membership callbacks must not
-     *  restore an absent membership for a write that may have landed; only
-     *  invalidating answers (unknown or in-Jiten) apply while gated. A
-     *  definitive no-write outcome restores the gate and applies the latest
-     *  callback observed while pending. */
+    /** While a write may have landed, stale callbacks cannot restore absent
+     *  membership; only unknown/in-Jiten apply. No-write outcomes reopen the
+     *  gate and apply the latest buffered answer. */
     private var callbacksGated = false
     private var addPending = false
     private var bufferedMembership: JitenWordMembership? = null
+
+    private suspend fun mainIfAlive(nonCancellable: Boolean = false, block: suspend () -> Unit) {
+        val context = if (nonCancellable) NonCancellable + Dispatchers.Main else Dispatchers.Main
+        withContext(context) {
+            if (isAlive()) block()
+        }
+    }
+
+    private fun inJitenMembership(session: JitenSession) = JitenWordMembership(
+        known = true,
+        inJiten = true,
+        session = session,
+    )
+
+    private fun unknownMembership() {
+        addPending = false
+        bufferedMembership = null
+        membership = JitenWordMembership()
+    }
+
+    private fun reopen(applyBuffered: Boolean = false): JitenWordMembership {
+        // No-write rejection: re-allow callbacks; restore buffered answer if asked.
+        addPending = false
+        callbacksGated = false
+        val buffered = if (applyBuffered) bufferedMembership else null
+        bufferedMembership = null
+        return buffered ?: JitenWordMembership()
+    }
 
     fun resetMembership() {
         membership = JitenWordMembership()
@@ -60,11 +83,8 @@ internal class JitenDetailSaveFlow(
         }
     }
 
-    /**
-     * Save [identity] for [boundSession], the exact account/deck binding
-     * rendered for an eligible pill. [priorMembership] is restored on a
-     * preflight rejection before any write.
-     */
+    /** Save [identity] for [boundSession], the rendered account/deck binding;
+     *  [priorMembership] is restored on a preflight rejection. */
     fun startSave(
         repo: JitenRepository,
         identity: JitenWordIdentity,
@@ -79,29 +99,15 @@ internal class JitenDetailSaveFlow(
         onRender()
         scope.launch {
             try {
-                val stillBound =
-                    boundSession.generation == repo.currentAccountGeneration() &&
-                        boundSession.deckRevision == repo.currentDeckRevision() &&
-                        repo.isAccountCurrent(boundSession) &&
-                        repo.isDeckCurrent(boundSession)
-                if (!stillBound) {
-                    withContext(Dispatchers.Main) {
-                        if (isAlive()) {
-                            // Rejected before any write: callbacks may apply
-                            // again, including one observed while pending.
-                            addPending = false
-                            callbacksGated = false
-                            val buffered = bufferedMembership
-                            bufferedMembership = null
-                            membership = buffered ?: JitenWordMembership()
-                            onRender()
-                        }
+                if (!repo.isDeckCurrent(boundSession)) {
+                    mainIfAlive {
+                        membership = reopen(applyBuffered = true)
+                        onRender()
                     }
                     return@launch
                 }
-                // Membership may have changed since this page loaded (e.g. a
-                // lens saved the same word): a fresh authoritative read gates
-                // the write.
+                // Membership may have changed since load (e.g. the lens saved
+                // this word): a fresh authoritative read gates the write.
                 val freshResult = try {
                     withContext(Dispatchers.IO) {
                         repo.resolveStatus(boundSession, identity)
@@ -111,23 +117,11 @@ internal class JitenDetailSaveFlow(
                 } catch (_: Throwable) {
                     null
                 }
-                val stillBoundAfter =
-                    boundSession.generation == repo.currentAccountGeneration() &&
-                        boundSession.deckRevision == repo.currentDeckRevision() &&
-                        repo.isAccountCurrent(boundSession) &&
-                        repo.isDeckCurrent(boundSession)
-                if (!stillBoundAfter) {
-                    withContext(Dispatchers.Main) {
-                        if (isAlive()) {
-                            // No write was attempted: reopen callbacks, but do
-                            // not replay a stale buffered answer over this
-                            // fresh check.
-                            addPending = false
-                            callbacksGated = false
-                            bufferedMembership = null
-                            membership = JitenWordMembership()
-                            onRender()
-                        }
+                if (!repo.isDeckCurrent(boundSession)) {
+                    mainIfAlive {
+                        // No write attempted: reopen, but discard stale buffer.
+                        membership = reopen()
+                        onRender()
                     }
                     return@launch
                 }
@@ -136,123 +130,74 @@ internal class JitenDetailSaveFlow(
                     freshSnapshot.authoritative &&
                     freshSnapshot.states != null
                 if (!freshAuthoritative) {
-                    withContext(Dispatchers.Main) {
-                        if (isAlive()) {
-                            addPending = false
-                            callbacksGated = false
-                            bufferedMembership = null
-                            membership = JitenWordMembership()
-                            if (repo.isDeckCurrent(boundSession)) {
-                                onToast(R.string.jiten_save_failed)
-                            }
-                            onRender()
+                    mainIfAlive {
+                        membership = reopen()
+                        if (repo.isDeckCurrent(boundSession)) {
+                            onToast(R.string.jiten_save_failed)
                         }
+                        onRender()
                     }
                     return@launch
                 }
                 if (freshSnapshot.inJiten()) {
-                    withContext(Dispatchers.Main) {
-                        if (isAlive()) {
-                            addPending = false
-                            callbacksGated = false
-                            bufferedMembership = null
-                            membership = JitenWordMembership(
-                                known = true,
-                                inJiten = true,
-                                session = boundSession,
-                            )
-                            onRender()
-                        }
+                    mainIfAlive {
+                        reopen()
+                        membership = inJitenMembership(boundSession)
+                        onRender()
                     }
                     return@launch
                 }
                 val saved = saveWordToJiten(repo, boundSession, identity, sentence)
-                withContext(Dispatchers.Main) {
-                    if (isAlive()) {
-                        if (repo.currentAccountGeneration() != boundSession.generation) {
-                            addPending = false
-                            bufferedMembership = null
-                            membership = JitenWordMembership()
-                        } else {
-                            when (saved) {
-                                is JitenSaveOutcome.Added -> {
-                                    addPending = false
-                                    bufferedMembership = null
-                                    membership = JitenWordMembership(
-                                        known = true,
-                                        inJiten = true,
-                                        session = boundSession,
-                                    )
-                                }
-                                // The server already has this word in the
-                                // destination deck (even if inactive): treat
-                                // membership as present and hide the pill
-                                // without a misleading saved toast.
-                                is JitenSaveOutcome.AlreadyInDeck -> {
-                                    addPending = false
-                                    bufferedMembership = null
-                                    membership = JitenWordMembership(
-                                        known = true,
-                                        inJiten = true,
-                                        session = boundSession,
-                                    )
-                                }
-                                // Ambiguous failure: the server may have
-                                // applied the write even if the response was
-                                // lost, so membership is unknown and the pill
-                                // stays hidden until re-read.
-                                is JitenSaveOutcome.Failed -> {
-                                    addPending = false
-                                    bufferedMembership = null
-                                    membership = JitenWordMembership()
-                                }
-                                // Preflight failures happen before any POST:
-                                // reopen callbacks, discard stale buffer, and
-                                // restore the prior eligible membership.
-                                is JitenSaveOutcome.PreflightFailed -> {
-                                    addPending = false
-                                    callbacksGated = false
-                                    bufferedMembership = null
-                                    membership = priorMembership
-                                }
-                                // Definitive rejection: no write landed, so
-                                // re-allow attach callbacks and apply any
-                                // authoritative callback observed while
-                                // pending.
-                                is JitenSaveOutcome.NoDeck,
-                                is JitenSaveOutcome.DeckMissing,
-                                is JitenSaveOutcome.WordNotResolved -> {
-                                    addPending = false
-                                    callbacksGated = false
-                                    val buffered = bufferedMembership
-                                    bufferedMembership = null
-                                    if (buffered != null) {
-                                        membership = buffered
-                                    }
+                mainIfAlive {
+                    if (repo.currentAccountGeneration() != boundSession.generation) {
+                        unknownMembership()
+                    } else {
+                        when (saved) {
+                            // Added and AlreadyInDeck make the word present;
+                            // AlreadyInDeck suppresses the saved toast.
+                            is JitenSaveOutcome.Added,
+                            is JitenSaveOutcome.AlreadyInDeck -> {
+                                addPending = false
+                                bufferedMembership = null
+                                membership = inJitenMembership(boundSession)
+                            }
+                            // Ambiguous failure: server may have applied it.
+                            is JitenSaveOutcome.Failed -> unknownMembership()
+                            is JitenSaveOutcome.PreflightFailed -> {
+                                addPending = false
+                                callbacksGated = false
+                                bufferedMembership = null
+                                membership = priorMembership
+                            }
+                            // Definitive rejection: no write landed.
+                            is JitenSaveOutcome.NoDeck,
+                            is JitenSaveOutcome.DeckMissing,
+                            is JitenSaveOutcome.WordNotResolved -> {
+                                addPending = false
+                                callbacksGated = false
+                                val buffered = bufferedMembership
+                                bufferedMembership = null
+                                if (buffered != null) {
+                                    membership = buffered
                                 }
                             }
                         }
-                        if (saved !is JitenSaveOutcome.AlreadyInDeck &&
-                            repo.isDeckCurrent(boundSession)
-                        ) {
-                            onToast(jitenSaveOutcomeRes(saved))
-                        }
-                        onRender()
                     }
+                    if (saved !is JitenSaveOutcome.AlreadyInDeck &&
+                        repo.isDeckCurrent(boundSession)
+                    ) {
+                        onToast(jitenSaveOutcomeRes(saved))
+                    }
+                    onRender()
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Throwable) {
-                // Optional Jiten action: a preference/storage error must not
-                // take the word page down, but an interrupted/unexpected
-                // failure is not proof the word is still absent from Jiten.
-                withContext(NonCancellable + Dispatchers.Main) {
-                    if (isAlive()) {
-                        addPending = false
-                        bufferedMembership = null
-                        membership = JitenWordMembership()
-                        onRender()
-                    }
+                // Optional action: preference/storage errors must not take the
+                // page down, but are not proof the word is absent.
+                mainIfAlive(nonCancellable = true) {
+                    unknownMembership()
+                    onRender()
                 }
             } finally {
                 withContext(NonCancellable + Dispatchers.Main) {

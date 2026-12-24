@@ -269,29 +269,14 @@ internal class JitenLensController(
         val epoch = jitenEpoch
         val version = jitenVersionOf(identity)
         val job = scope.launch(start = CoroutineStart.LAZY) {
-            var session: JitenSession? = null
             try {
                 val s = jitenSession() ?: return@launch
-                session = s
                 if (!isJitenAccountCurrent(s)) return@launch
-                val result = withContext(Dispatchers.IO) {
-                    jitenRepo.resolveStatus(s, identity)
-                }
+                val result = resolveJitenStatus(s, identity)
                 if (jitenEpoch != epoch || !isJitenAccountCurrent(s)) return@launch
                 if (jitenVersionOf(identity) != version) return@launch
-                rememberJitenStatus(identity, result.getOrNull())
+                rememberJitenStatus(identity, result?.getOrNull())
                 republishIfJitenChanged()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Log.w(TAG, "Jiten status load failed: ${t.javaClass.simpleName}")
-                val s = session
-                if (s != null && jitenEpoch == epoch && jitenVersionOf(identity) == version) {
-                    if (isJitenAccountCurrent(s)) {
-                        rememberJitenStatus(identity, null)
-                        republishIfJitenChanged()
-                    }
-                }
             } finally {
                 val me = coroutineContext[Job]
                 if (me != null && jitenLoadJobs[identity] === me) jitenLoadJobs.remove(identity)
@@ -318,50 +303,41 @@ internal class JitenLensController(
         false
     }
 
-    /** Resolve (or re-resolve) [identity]'s key/status for an action: cached
-     *  successes answer at once; an unloaded or failed cache entry resolves
-     *  on demand. Cancels an older background status read for the identity. */
-    private suspend fun ensureJitenStatus(
+    private suspend fun isActionCurrent(
+        epoch: Long,
+        accountGeneration: Long,
+        session: JitenSession,
+    ): Boolean = jitenEpoch == epoch &&
+        jitenRepo.currentAccountGeneration() == accountGeneration &&
+        isJitenAccountCurrent(session)
+
+    private suspend fun resolveJitenStatus(
         session: JitenSession,
         identity: JitenWordIdentity,
-        epoch: Long,
-    ): JitenResolvedStatus? {
-        if (identity !in jitenFailedStatuses) jitenStatuses[identity]?.let { return it }
-        jitenLoadJobs.remove(identity)?.cancel()
-        bumpJitenIdentity(identity)
-        val version = jitenVersionOf(identity)
-        val result = try {
-            withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "Jiten status lookup failed: ${t.javaClass.simpleName}")
-            return null
-        }
-        if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
-        val status = result.getOrNull()
-        if (jitenVersionOf(identity) == version) rememberJitenStatus(identity, status)
-        return status
+    ): Result<JitenResolvedStatus?>? = try {
+        withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (t: Throwable) {
+        Log.w(TAG, "Jiten status lookup failed: ${t.javaClass.simpleName}")
+        null
     }
 
-    /** Force a live status lookup for an Add tap, ignoring any cached
-     *  snapshot: only a fresh authoritative answer can authorize a write. */
-    private suspend fun fetchFreshJitenStatus(
+    /** Resolve (or re-resolve) [identity]'s key/status for an action: cached
+     *  successes answer at once unless [fresh]; an unloaded or failed cache
+     *  entry resolves on demand. Cancels an older background status read. */
+    private suspend fun loadJitenStatus(
         session: JitenSession,
         identity: JitenWordIdentity,
         epoch: Long,
+        fresh: Boolean,
     ): JitenResolvedStatus? {
+        if (!fresh && identity !in jitenFailedStatuses) jitenStatuses[identity]?.let { return it }
         jitenLoadJobs.remove(identity)?.cancel()
         bumpJitenIdentity(identity)
         val version = jitenVersionOf(identity)
-        val result = try {
-            withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            Log.w(TAG, "Jiten fresh status lookup failed: ${t.javaClass.simpleName}")
-            null
-        }
+        val result = resolveJitenStatus(session, identity)
+        if (!fresh && result == null) return null
         if (jitenEpoch != epoch || !isJitenAccountCurrent(session)) return null
         val status = result?.getOrNull()
         if (jitenVersionOf(identity) == version) rememberJitenStatus(identity, status)
@@ -403,127 +379,121 @@ internal class JitenLensController(
         }
     }
 
+    private fun launchJitenAction(
+        identity: JitenWordIdentity,
+        label: String,
+        failureRes: Int,
+        action: suspend (epoch: Long) -> Unit,
+    ) {
+        if (!jitenBusy.add(identity)) return
+        val epoch = jitenEpoch
+        scope.launch {
+            try {
+                action(epoch)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "$label failed: ${t.javaClass.simpleName}")
+                showJitenToast(failureRes)
+            } finally {
+                jitenBusy.remove(identity)
+            }
+        }
+    }
+
     /**
      * Save [identity] to Jiten for the account/deck [binding]. [sentence] must
      * be captured synchronously at tap time by the owner so a later lookup or
      * text change cannot alter what this save carries.
      */
     fun requestAdd(identity: JitenWordIdentity?, binding: JitenActionBinding, sentence: String?) {
-        if (identity == null) return
+        val identity = identity ?: return
         val deckRevision = binding.deckRevision ?: return
         val accountGeneration = binding.accountGeneration
-        if (!jitenBusy.add(identity)) return
-        val epoch = jitenEpoch
-        scope.launch {
-            try {
-                val prefs = jitenPrefState()
-                if (prefs == null || !prefs.configured || !prefs.deckSelected) {
-                    showJitenToast(R.string.jiten_save_failed)
-                    return@launch
-                }
-                val session = jitenSession()
-                if (session == null ||
-                    session.generation != accountGeneration ||
-                    session.deckRevision != deckRevision ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    jitenRepo.currentDeckRevision() != deckRevision
-                ) {
-                    showJitenToast(R.string.jiten_save_failed)
-                    return@launch
-                }
-                val status = fetchFreshJitenStatus(session, identity, epoch)
-                republishIfJitenChanged()
-                val currentPrefs = jitenPrefState()
-                val bindingCurrent = jitenEpoch == epoch &&
-                    jitenRepo.currentAccountGeneration() == accountGeneration &&
-                    jitenRepo.currentDeckRevision() == deckRevision &&
-                    isJitenAccountCurrent(session)
-                if (!bindingCurrent ||
-                    status == null ||
-                    !jitenAuthoritativelyAbsent(status) ||
-                    currentPrefs == null ||
-                    !currentPrefs.configured ||
-                    !currentPrefs.deckSelected
-                ) {
-                    showJitenToast(R.string.jiten_save_failed)
-                    return@launch
-                }
-                val outcome = try {
-                    saveWordToJiten(jitenRepo, session, identity, sentence)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Jiten save failed: ${t.javaClass.simpleName}")
-                    JitenSaveOutcome.Failed
-                }
-                // Only the account invalidates a completed save; a deck switch
-                // after acceptance must not turn a successful Add into a failure.
-                if (jitenEpoch != epoch ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    !isJitenAccountCurrent(session)
-                ) {
-                    showJitenToast(R.string.jiten_save_failed)
-                    return@launch
-                }
-                if (outcome is JitenSaveOutcome.AlreadyInDeck) {
-                    // No repeat write was sent; remember the word as in Jiten
-                    // for this session and hide Add without a saved toast.
-                    val present = status.snapshot.copy(
-                        decks = (status.snapshot.decks + session.deckId).distinct(),
-                        authoritative = true,
-                    )
-                    updateJitenStatus(
-                        identity,
-                        JitenResolvedStatus(status.key, present),
-                        session,
-                    )
-                    return@launch
-                }
-                if (outcome is JitenSaveOutcome.PreflightFailed) {
-                    showJitenToast(R.string.jiten_save_failed)
-                    republishIfJitenChanged()
-                    return@launch
-                }
-                showJitenToast(jitenSaveOutcomeRes(outcome))
-                if (outcome is JitenSaveOutcome.Added) {
-                    jitenLoadJobs.remove(identity)?.cancel()
-                    bumpJitenIdentity(identity)
-                    val version = jitenVersionOf(identity)
-                    val refreshed = try {
-                        withContext(Dispatchers.IO) { jitenRepo.resolveStatus(session, identity) }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
-                        null
-                    }
-                    // Refresh membership/highlight for the same account even if
-                    // the deck changed after the Add was accepted.
-                    if (jitenEpoch != epoch ||
-                        jitenRepo.currentAccountGeneration() != accountGeneration ||
-                        !isJitenAccountCurrent(session)
-                    ) {
-                        return@launch
-                    }
-                    if (jitenVersionOf(identity) != version) return@launch
-                    val updated = refreshed?.getOrNull()
-                    rememberJitenStatus(identity, updated)
-                    updated?.snapshot?.let { snapshot ->
-                        emitJitenStateChanged(
-                            identity,
-                            jitenStatusKinds(snapshot.states, snapshot.tracked),
-                            session,
-                        )
-                    }
-                    republishIfJitenChanged()
-                }
+        launchJitenAction(identity, "Jiten add", R.string.jiten_save_failed) { epoch ->
+            val prefs = jitenPrefState()
+            if (prefs == null || !prefs.configured || !prefs.deckSelected) {
+                showJitenToast(R.string.jiten_save_failed)
+                return@launchJitenAction
+            }
+            val session = jitenSession()
+            if (session == null ||
+                session.generation != accountGeneration ||
+                session.deckRevision != deckRevision ||
+                jitenRepo.currentAccountGeneration() != accountGeneration ||
+                jitenRepo.currentDeckRevision() != deckRevision
+            ) {
+                showJitenToast(R.string.jiten_save_failed)
+                return@launchJitenAction
+            }
+            val status = loadJitenStatus(session, identity, epoch, fresh = true)
+            republishIfJitenChanged()
+            val currentPrefs = jitenPrefState()
+            val bindingCurrent = isActionCurrent(epoch, accountGeneration, session) &&
+                jitenRepo.currentDeckRevision() == deckRevision
+            if (!bindingCurrent ||
+                status == null ||
+                !jitenAuthoritativelyAbsent(status) ||
+                currentPrefs == null ||
+                !currentPrefs.configured ||
+                !currentPrefs.deckSelected
+            ) {
+                showJitenToast(R.string.jiten_save_failed)
+                return@launchJitenAction
+            }
+            val outcome = try {
+                saveWordToJiten(jitenRepo, session, identity, sentence)
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.w(TAG, "Jiten add failed: ${t.javaClass.simpleName}")
+                Log.w(TAG, "Jiten save failed: ${t.javaClass.simpleName}")
+                JitenSaveOutcome.Failed
+            }
+            // Only the account invalidates a completed save; a deck switch
+            // after acceptance must not turn a successful Add into a failure.
+            if (!isActionCurrent(epoch, accountGeneration, session)) {
                 showJitenToast(R.string.jiten_save_failed)
-            } finally {
-                jitenBusy.remove(identity)
+                return@launchJitenAction
+            }
+            if (outcome is JitenSaveOutcome.AlreadyInDeck) {
+                // No repeat write was sent; remember the word as in Jiten
+                // for this session and hide Add without a saved toast.
+                val present = status.snapshot.copy(
+                    decks = (status.snapshot.decks + session.deckId).distinct(),
+                    authoritative = true,
+                )
+                updateJitenStatus(
+                    identity,
+                    JitenResolvedStatus(status.key, present),
+                    session,
+                )
+                return@launchJitenAction
+            }
+            if (outcome is JitenSaveOutcome.PreflightFailed) {
+                showJitenToast(R.string.jiten_save_failed)
+                republishIfJitenChanged()
+                return@launchJitenAction
+            }
+            showJitenToast(jitenSaveOutcomeRes(outcome))
+            if (outcome is JitenSaveOutcome.Added) {
+                jitenLoadJobs.remove(identity)?.cancel()
+                bumpJitenIdentity(identity)
+                val version = jitenVersionOf(identity)
+                val refreshed = resolveJitenStatus(session, identity)
+                // Refresh membership/highlight for the same account even if
+                // the deck changed after the Add was accepted.
+                if (!isActionCurrent(epoch, accountGeneration, session)) return@launchJitenAction
+                if (jitenVersionOf(identity) != version) return@launchJitenAction
+                val updated = refreshed?.getOrNull()
+                rememberJitenStatus(identity, updated)
+                updated?.snapshot?.let { snapshot ->
+                    emitJitenStateChanged(
+                        identity,
+                        jitenStatusKinds(snapshot.states, snapshot.tracked),
+                        session,
+                    )
+                }
+                republishIfJitenChanged()
             }
         }
     }
@@ -534,98 +504,65 @@ internal class JitenLensController(
         rating: JitenReviewRating,
         binding: JitenActionBinding,
     ) {
-        if (identity == null) return
+        val identity = identity ?: return
         val accountGeneration = binding.accountGeneration
-        if (!jitenBusy.add(identity)) return
-        val epoch = jitenEpoch
-        scope.launch {
-            try {
-                val session = jitenSession()
-                if (session == null ||
-                    session.generation != accountGeneration ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration
-                ) {
-                    showJitenToast(R.string.jiten_review_failed)
-                    return@launch
+        launchJitenAction(identity, "Jiten review", R.string.jiten_review_failed) { epoch ->
+            val session = jitenSession()
+            if (session == null ||
+                session.generation != accountGeneration ||
+                jitenRepo.currentAccountGeneration() != accountGeneration
+            ) {
+                showJitenToast(R.string.jiten_review_failed)
+                return@launchJitenAction
+            }
+            val status = loadJitenStatus(session, identity, epoch, fresh = false)
+            val key = status?.key
+            if (key == null || !isActionCurrent(epoch, accountGeneration, session)) {
+                showJitenToast(R.string.jiten_review_failed)
+                return@launchJitenAction
+            }
+            val result = try {
+                withContext(Dispatchers.IO) {
+                    jitenRepo.reviewWord(session, key, rating)
                 }
-                val status = ensureJitenStatus(session, identity, epoch)
-                val key = status?.key
-                if (key == null ||
-                    jitenEpoch != epoch ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    !isJitenAccountCurrent(session)
-                ) {
-                    showJitenToast(R.string.jiten_review_failed)
-                    return@launch
-                }
-                val result = try {
-                    withContext(Dispatchers.IO) {
-                        jitenRepo.reviewWord(session, key, rating)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Jiten review failed: ${t.javaClass.simpleName}")
-                    null
-                }
-                if (jitenEpoch != epoch ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    !isJitenAccountCurrent(session)
-                ) {
-                    showJitenToast(R.string.jiten_review_failed)
-                    return@launch
-                }
-                if (result == null || result.isFailure) {
-                    showJitenToast(R.string.jiten_review_failed)
-                    return@launch
-                }
-                val reviewed = result.getOrNull()
-                val updated: JitenResolvedStatus? = if (reviewed != null) {
-                    JitenResolvedStatus(key, reviewed)
-                } else {
-                    val refresh = try {
-                        withContext(Dispatchers.IO) {
-                            jitenRepo.resolveStatus(session, identity)
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Jiten status refresh failed: ${t.javaClass.simpleName}")
-                        null
-                    }
-                    if (jitenEpoch != epoch ||
-                        jitenRepo.currentAccountGeneration() != accountGeneration ||
-                        !isJitenAccountCurrent(session)
-                    ) {
-                        showJitenToast(R.string.jiten_review_failed)
-                        return@launch
-                    }
-                    refresh?.getOrNull()
-                }
-                if (jitenEpoch != epoch ||
-                    jitenRepo.currentAccountGeneration() != accountGeneration ||
-                    !isJitenAccountCurrent(session)
-                ) {
-                    showJitenToast(R.string.jiten_review_failed)
-                    return@launch
-                }
-                updateJitenStatus(identity, updated, session)
-                showJitenToast(
-                    when (rating) {
-                        JitenReviewRating.AGAIN -> R.string.jiten_reviewed_again_toast
-                        JitenReviewRating.HARD -> R.string.jiten_reviewed_hard_toast
-                        JitenReviewRating.GOOD -> R.string.jiten_reviewed_good_toast
-                        JitenReviewRating.EASY -> R.string.jiten_reviewed_easy_toast
-                    },
-                )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 Log.w(TAG, "Jiten review failed: ${t.javaClass.simpleName}")
-                showJitenToast(R.string.jiten_review_failed)
-            } finally {
-                jitenBusy.remove(identity)
+                null
             }
+            if (!isActionCurrent(epoch, accountGeneration, session)) {
+                showJitenToast(R.string.jiten_review_failed)
+                return@launchJitenAction
+            }
+            if (result == null || result.isFailure) {
+                showJitenToast(R.string.jiten_review_failed)
+                return@launchJitenAction
+            }
+            val reviewed = result.getOrNull()
+            val updated: JitenResolvedStatus? = if (reviewed != null) {
+                JitenResolvedStatus(key, reviewed)
+            } else {
+                val refresh = resolveJitenStatus(session, identity)
+                if (!isActionCurrent(epoch, accountGeneration, session)) {
+                    showJitenToast(R.string.jiten_review_failed)
+                    return@launchJitenAction
+                }
+                refresh?.getOrNull()
+            }
+            if (!isActionCurrent(epoch, accountGeneration, session)) {
+                showJitenToast(R.string.jiten_review_failed)
+                return@launchJitenAction
+            }
+            updateJitenStatus(identity, updated, session)
+            showJitenToast(
+                when (rating) {
+                    JitenReviewRating.AGAIN -> R.string.jiten_reviewed_again_toast
+                    JitenReviewRating.HARD -> R.string.jiten_reviewed_hard_toast
+                    JitenReviewRating.GOOD -> R.string.jiten_reviewed_good_toast
+                    JitenReviewRating.EASY -> R.string.jiten_reviewed_easy_toast
+                },
+            )
         }
     }
 
