@@ -79,5 +79,7 @@ fun jitenSaveOutcomeRes(outcome: JitenSaveOutcome): Int = when (outcome) {
     JitenSaveOutcome.NoDeck -> R.string.jiten_save_no_deck
     JitenSaveOutcome.DeckMissing -> R.string.jiten_save_deck_missing
     JitenSaveOutcome.WordNotResolved -> R.string.jiten_save_word_not_found
+    JitenSaveOutcome.AlreadyInDeck -> R.string.jiten_save_failed
+    JitenSaveOutcome.PreflightFailed -> R.string.jiten_save_failed
     JitenSaveOutcome.Failed -> R.string.jiten_save_failed
 }

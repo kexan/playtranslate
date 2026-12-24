@@ -61,6 +61,21 @@ class JitenClient(
     suspend fun fetchStudyDecks(apiKey: String): List<JitenStudyDeck> =
         query(apiKey, "GET", "srs/study-decks")
 
+    /** All words in a static study deck, including decks that are currently
+     *  inactive (the lookup-vocabulary membership list omits inactive decks).
+     *  Each echoed key is validated before it is trusted. */
+    suspend fun fetchDeckWordKeys(apiKey: String, deckId: Int): List<JitenKey> {
+        val response = request(apiKey, "GET", "srs/study-decks/$deckId/word-keys")
+        val decoded: List<JitenKey> = decode(response)
+        if (decoded.any { it.wordId <= 0 || it.readingIndex !in 0..255 }) {
+            throw JitenApiException(
+                response.code,
+                "Jiten deck word keys response was invalid (HTTP ${response.code})",
+            )
+        }
+        return decoded
+    }
+
     /** Resolves [word] (with optional [reading] hint) and returns the full
      *  echoed item, whose word/reading the caller validates before reducing
      *  it to a [JitenKey]; null when Jiten resolved nothing with a positive

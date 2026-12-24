@@ -12,6 +12,12 @@ sealed interface JitenSaveOutcome {
     data object NoDeck : JitenSaveOutcome
     data object DeckMissing : JitenSaveOutcome
     data object WordNotResolved : JitenSaveOutcome
+    /** The word already belongs to the destination deck (even an inactive
+     *  one whose membership is omitted from lookup-vocabulary). No write. */
+    data object AlreadyInDeck : JitenSaveOutcome
+    /** Preflight failed before any word POST (deck/word-key fetch or stale
+     *  binding); definitive no-write. */
+    data object PreflightFailed : JitenSaveOutcome
     data object Failed : JitenSaveOutcome
 }
 
@@ -22,18 +28,44 @@ suspend fun saveWordToJiten(
     sentence: String?,
 ): JitenSaveOutcome {
     if (session.deckId < 0) return JitenSaveOutcome.NoDeck
-    // Revalidate the destination deck live at save time: a cached active
-    // flag can be stale after the deck is paused/removed on Jiten, and a
-    // lookup-vocabulary absence would otherwise repeat the Add.
-    val studyDecks = try {
-        repo.studyDecks(session).getOrElse { e ->
+    val key = try {
+        repo.resolveResult(session, identity).getOrElse { e ->
             if (e is CancellationException) throw e
             return JitenSaveOutcome.Failed
         }
     } catch (e: CancellationException) {
         throw e
+    } catch (e: JitenAccountChangedException) {
+        return JitenSaveOutcome.Failed
     } catch (_: Throwable) {
         return JitenSaveOutcome.Failed
+    } ?: return JitenSaveOutcome.WordNotResolved
+
+    // Check actual destination-deck membership before posting. The
+    // lookup-vocabulary membership list omits inactive decks, so this live
+    // deck-key read is what prevents repeated Adds after a deck is paused.
+    val alreadyInDeck = try {
+        repo.deckContainsWord(session, key).getOrElse { e ->
+            if (e is CancellationException) throw e
+            return JitenSaveOutcome.PreflightFailed
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        return JitenSaveOutcome.PreflightFailed
+    }
+    if (alreadyInDeck) return JitenSaveOutcome.AlreadyInDeck
+
+    // For an absent word, require the destination deck to be live-active.
+    val studyDecks = try {
+        repo.studyDecks(session).getOrElse { e ->
+            if (e is CancellationException) throw e
+            return JitenSaveOutcome.PreflightFailed
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Throwable) {
+        return JitenSaveOutcome.PreflightFailed
     }
     val selectedDeck = studyDecks.firstOrNull { it.userStudyDeckId == session.deckId }
     if (selectedDeck == null || selectedDeck.deckType != 2 || !selectedDeck.isActive) {
@@ -46,20 +78,7 @@ suspend fun saveWordToJiten(
     } catch (_: Throwable) {
         false
     }
-    if (!deckCurrent) return JitenSaveOutcome.Failed
-
-    val key = try {
-        repo.resolveResult(session, identity).getOrElse { e ->
-            if (e is CancellationException) throw e
-            return JitenSaveOutcome.Failed
-        }
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: JitenAccountChangedException) {
-        return JitenSaveOutcome.Failed
-    } catch (e: Throwable) {
-        return JitenSaveOutcome.Failed
-    } ?: return JitenSaveOutcome.WordNotResolved
+    if (!deckCurrent) return JitenSaveOutcome.PreflightFailed
 
     val formatted = formatJitenSentence(sentence, identity.surface)
     val skipped = !sentence.isNullOrBlank() && formatted == null

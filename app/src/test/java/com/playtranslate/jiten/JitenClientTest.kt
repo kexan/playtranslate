@@ -96,6 +96,37 @@ class JitenClientTest {
         assertFalse(studyDecks[1].isActive)
     }
 
+    @Test fun `deck word keys decode and reject invalid keys sanitized`() = runBlocking {
+        transport.respond(200, """[{"wordId":10,"readingIndex":2},{"wordId":11,"readingIndex":0}]""")
+        assertEquals(
+            listOf(JitenKey(10, 2), JitenKey(11, 0)),
+            client.fetchDeckWordKeys("ak_test", 9),
+        )
+        assertEquals("GET", transport.last.method)
+        assertEquals(
+            "https://api.jiten.moe/api/srs/study-decks/9/word-keys",
+            transport.last.url,
+        )
+        assertEquals("ak_test", transport.last.headers["X-Api-Key"])
+
+        for (body in listOf(
+            """[{"wordId":0,"readingIndex":0}]""",
+            """[{"wordId":10,"readingIndex":256}]""",
+            """[{"wordId":"bad","readingIndex":0}]""",
+            """{"keys":[]}""",
+        )) {
+            transport.respond(200, body)
+            val e = runCatching {
+                client.fetchDeckWordKeys("ak_test", 9)
+            }.exceptionOrNull()
+            assertTrue("expected JitenApiException for $body, got $e", e is JitenApiException)
+            e as JitenApiException
+            assertEquals(200, e.statusCode)
+            assertFalse(e.message.orEmpty().contains(body))
+            assertNull(e.cause)
+        }
+    }
+
     @Test fun `review posts rating and client request id with sanitized errors`() = runBlocking {
         transport.respond(200, """{"success":true}""")
         client.reviewWord("ak_test", JitenKey(1358280, 1), JitenReviewRating.AGAIN, "cid-1")

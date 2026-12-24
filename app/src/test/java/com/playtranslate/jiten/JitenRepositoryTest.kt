@@ -361,6 +361,33 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `deckContainsWord fetches live keys and rejects stale binding`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "Mining", 2)))
+        val session = repo.session()!!
+        val key = JitenKey(10, 2)
+
+        prefs.jitenDeckIsActive = false
+        transport.respond(
+            200,
+            """[{"wordId":10,"readingIndex":2},{"wordId":11,"readingIndex":0}]""",
+        )
+        assertEquals(true, repo.deckContainsWord(session, key).getOrThrow())
+        assertTrue(transport.last.url.endsWith("/srs/study-decks/7/word-keys"))
+        prefs.jitenDeckIsActive = true
+        transport.respond(200, """[{"wordId":11,"readingIndex":0}]""")
+        assertEquals(false, repo.deckContainsWord(session, key).getOrThrow())
+
+        val callsBefore = transport.calls.size
+        assertTrue(repo.selectDeck(session, JitenStudyDeck(8, "Other", 2)))
+        val stale = repo.deckContainsWord(session, key)
+        assertTrue(stale.exceptionOrNull() is JitenAccountChangedException)
+        assertEquals(callsBefore, transport.calls.size)
+    }
+
+    @Test
     fun `studyDecks refreshes selected active state and addToDeck refuses inactive destination`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

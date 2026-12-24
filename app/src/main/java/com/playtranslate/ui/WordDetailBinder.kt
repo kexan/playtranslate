@@ -955,6 +955,7 @@ class WordDetailBinder(
                             renderJitenSavePill()
                             return@setOnClickListener
                         }
+                        val priorMembership = membership
                         val sentence = ankiSentence().original
                         jitenMembershipCallbacksGated = true
                         jitenAddPending = true
@@ -1078,6 +1079,19 @@ class WordDetailBinder(
                                                         session = boundSession,
                                                     )
                                                 }
+                                                // The server already has this word in the
+                                                // destination deck (even if inactive): treat
+                                                // membership as present and hide the pill
+                                                // without a misleading saved toast.
+                                                is JitenSaveOutcome.AlreadyInDeck -> {
+                                                    jitenAddPending = false
+                                                    jitenBufferedMembership = null
+                                                    jitenMembership = JitenWordMembership(
+                                                        known = true,
+                                                        inJiten = true,
+                                                        session = boundSession,
+                                                    )
+                                                }
                                                 // Ambiguous failure: the server may have
                                                 // applied the write even if the response
                                                 // was lost, so membership is unknown and
@@ -1086,6 +1100,15 @@ class WordDetailBinder(
                                                     jitenAddPending = false
                                                     jitenBufferedMembership = null
                                                     jitenMembership = JitenWordMembership()
+                                                }
+                                                // Preflight failures happen before any POST:
+                                                // reopen callbacks, discard stale buffer,
+                                                // and restore the prior eligible membership.
+                                                is JitenSaveOutcome.PreflightFailed -> {
+                                                    jitenAddPending = false
+                                                    jitenMembershipCallbacksGated = false
+                                                    jitenBufferedMembership = null
+                                                    jitenMembership = priorMembership
                                                 }
                                                 // Definitive rejection: no write landed, so
                                                 // re-allow attach callbacks and apply any
@@ -1104,7 +1127,9 @@ class WordDetailBinder(
                                                 }
                                             }
                                         }
-                                        if (repo.isDeckCurrent(boundSession)) {
+                                        if (saved !is JitenSaveOutcome.AlreadyInDeck &&
+                                            repo.isDeckCurrent(boundSession)
+                                        ) {
                                             Toast.makeText(
                                                 ctx,
                                                 jitenSaveOutcomeRes(saved),

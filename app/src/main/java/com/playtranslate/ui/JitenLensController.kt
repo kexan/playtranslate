@@ -471,6 +471,25 @@ internal class JitenLensController(
                     showJitenToast(R.string.jiten_save_failed)
                     return@launch
                 }
+                if (outcome is JitenSaveOutcome.AlreadyInDeck) {
+                    // No repeat write was sent; remember the word as in Jiten
+                    // for this session and hide Add without a saved toast.
+                    val present = status.snapshot.copy(
+                        decks = (status.snapshot.decks + session.deckId).distinct(),
+                        authoritative = true,
+                    )
+                    updateJitenStatus(
+                        identity,
+                        JitenResolvedStatus(status.key, present),
+                        session,
+                    )
+                    return@launch
+                }
+                if (outcome is JitenSaveOutcome.PreflightFailed) {
+                    showJitenToast(R.string.jiten_save_failed)
+                    republishIfJitenChanged()
+                    return@launch
+                }
                 showJitenToast(jitenSaveOutcomeRes(outcome))
                 if (outcome is JitenSaveOutcome.Added) {
                     jitenLoadJobs.remove(identity)?.cancel()

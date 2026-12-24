@@ -745,6 +745,24 @@ class JitenRepository(
         }
     }
 
+    /** Fresh, uncached check whether [key] already belongs to the session's
+     *  destination deck, independent of deck activity. Fails when the
+     *  account/deck binding rotates while the request is in flight. */
+    suspend fun deckContainsWord(session: JitenSession, key: JitenKey): Result<Boolean> {
+        val deckId = session.deckId
+        if (deckId < 0) return Result.success(false)
+        val fetched = dispatchIfLocked({ isDeckBindingCurrentLocked(session) }) {
+            client.fetchDeckWordKeys(session.apiKey, deckId)
+        }
+        return stateLock.withLock {
+            if (!isDeckBindingCurrentLocked(session)) {
+                Result.failure(JitenAccountChangedException())
+            } else {
+                fetched.map { keys -> key in keys }
+            }
+        }
+    }
+
     suspend fun studyDecks(session: JitenSession): Result<List<JitenStudyDeck>> {
         val fetched = dispatchIfLocked({ isAccountCurrentLocked(session) }) {
             client.fetchStudyDecks(session.apiKey)
@@ -790,11 +808,13 @@ class JitenRepository(
             prefs.jitenApiKey == session.apiKey &&
             session.owner == jitenAccountOwner(session.apiKey)
 
-    private fun isDeckCurrentLocked(session: JitenSession): Boolean =
+    private fun isDeckBindingCurrentLocked(session: JitenSession): Boolean =
         isAccountCurrentLocked(session) &&
             prefs.jitenDeckId == session.deckId &&
-            prefs.jitenDeckIsActive &&
             deckRevision.get() == session.deckRevision
+
+    private fun isDeckCurrentLocked(session: JitenSession): Boolean =
+        isDeckBindingCurrentLocked(session) && prefs.jitenDeckIsActive
 
     /**
      * Run [request] only when [isCurrent] still holds under [stateLock], and

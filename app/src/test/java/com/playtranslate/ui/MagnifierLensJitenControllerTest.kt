@@ -18,6 +18,7 @@ import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenStudyDeck
 import com.playtranslate.jiten.JitenWordIdentity
 import com.playtranslate.jiten.RecordingTransport
+import com.playtranslate.jiten.inJiten
 import com.playtranslate.language.PreloadResult
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.SourceLanguageEngine
@@ -442,6 +443,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate) {
             entered.complete(Unit)
@@ -470,7 +472,7 @@ class MagnifierLensJitenControllerTest {
         assertTrue(body, body.contains("\"source\":\"PlayTranslate\""))
         awaitControls(addable = false)
         assertEquals(listOf("食べる" to listOf(JitenStatusKind.MASTERED)), stateChanges)
-        assertEquals(6, transport.calls.size)
+        assertEquals(7, transport.calls.size)
     }
 
     @Test
@@ -478,6 +480,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(
             200,
             """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""",
@@ -506,6 +509,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respond(200, lookupBody(0, decks = listOf(9)))
@@ -558,6 +562,53 @@ class MagnifierLensJitenControllerTest {
             2,
             transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
         )
+    }
+
+    @Test
+    fun `word already in destination deck hides Add without POST or saved toast`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, """[{"wordId":3,"readingIndex":0}]""")
+        startWordLookup()
+        awaitControls(addable = true)
+        ShadowToast.reset()
+
+        lens.tapRowForTest(jitenRow().id, addAction())
+
+        awaitControls(addable = false)
+        val snapshot = jitenStatusesForTest().values.single()!!.snapshot
+        assertTrue(snapshot.inJiten())
+        assertEquals(listOf(9), snapshot.decks)
+        assertNull(ShadowToast.getTextOfLatestToast())
+        assertEquals(
+            0,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
+        assertEquals(0, transport.calls.count { it.url.endsWith("/srs/study-decks") })
+    }
+
+    @Test
+    fun `word keys preflight failure keeps Add eligible and sends no POST`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
+        transport.respond(503, """{}""")
+        startWordLookup()
+        awaitControls(addable = true)
+        ShadowToast.reset()
+
+        lens.tapRowForTest(jitenRow().id, addAction())
+
+        awaitUntil("preflight failure toast") {
+            ShadowToast.getTextOfLatestToast() == ctx.getString(R.string.jiten_save_failed)
+        }
+        awaitControls(addable = true)
+        assertEquals(
+            0,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
+        assertEquals(0, transport.calls.count { it.url.endsWith("/srs/study-decks") })
     }
 
     @Test
@@ -632,6 +683,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true}""", gate) { entered.complete(Unit) }
         startWordLookup()
@@ -750,6 +802,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", gate) {
             entered.complete(Unit)
@@ -780,6 +833,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respondDelayed(200, """{"success":true,"sentenceStored":true}""", addGate) {
             addEntered.complete(Unit)
@@ -817,6 +871,7 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respondDelayed(200, lookupBody(5), refreshGate) {

@@ -396,6 +396,7 @@ class SourceTextLensJitenTest {
         transport.respond(200, resolvedBody())
         transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
+        transport.respond(200, "[]")
         transport.respond(200, activeDeckBody())
         transport.respond(200, """{"success":true,"sentenceStored":true}""")
         transport.respond(200, lookupBody(5))
