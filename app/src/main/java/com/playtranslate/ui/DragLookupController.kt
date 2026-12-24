@@ -2032,7 +2032,7 @@ class DragLookupController(
             e,
             HeadwordDisplay(word, reading),
             lookupForm,
-            reading,
+            lookupReading,
             surface,
         )
     }

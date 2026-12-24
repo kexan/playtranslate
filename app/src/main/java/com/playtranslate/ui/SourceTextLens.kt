@@ -291,7 +291,7 @@ class SourceTextLens(
             e,
             HeadwordDisplay(written = word, reading = reading),
             lookupForm = lookupForm,
-            readingHint = lookupReading ?: reading,
+            readingHint = lookupReading,
             surface = surface,
         )
     }

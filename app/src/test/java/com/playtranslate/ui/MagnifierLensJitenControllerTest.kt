@@ -72,6 +72,22 @@ class MagnifierLensJitenControllerTest {
         override fun close() {}
     }
 
+    private class MultiReadingKanaEngine(
+        private val entry: DictionaryEntry,
+    ) : SourceLanguageEngine {
+        override val profile = SourceLanguageProfiles[SourceLangId.JA]
+        override suspend fun preload(): PreloadResult = PreloadResult.Success
+        override suspend fun tokenize(text: String): List<TokenSpan> = listOf(TokenSpan(text, text))
+        override suspend fun lookup(word: String, reading: String?): DictionaryResponse? =
+            if (word == "明日") DictionaryResponse(listOf(entry)) else null
+        override suspend fun memberWordsOf(
+            headword: String,
+            expressionClass: Boolean,
+            headwordReading: String?,
+        ): List<TokenSpan> = emptyList()
+        override fun close() {}
+    }
+
     private val ctx: Context = ApplicationProvider.getApplicationContext()
     private lateinit var dir: File
     private lateinit var prefs: Prefs
@@ -226,6 +242,64 @@ class MagnifierLensJitenControllerTest {
             stateChanges,
         )
         assertEquals(4, transport.calls.size)
+    }
+
+    @Test
+    fun `a kana-only multi-reading token's box identity matches the DragLookupController row identity`() {
+        val kanaMulti = DictionaryEntry(
+            slug = "明日",
+            packId = 33L,
+            isCommon = false,
+            tags = emptyList(),
+            jlpt = emptyList(),
+            headwords = listOf(
+                Headword("明日", "あした"),
+                Headword("明日", "あす"),
+            ),
+            senses = emptyList(),
+            isKanaOnly = true,
+        )
+        engines[SourceLangId.JA] = MultiReadingKanaEngine(kanaMulti)
+        val token = TokenSpan(surface = "あす", lookupForm = "明日", reading = "あす")
+        val line = OcrManager.OcrLine(text = "あす", bounds = Rect(0, 0, 100, 30))
+
+        // The box highlighter's identity for this token.
+        val boxTransport = RecordingTransport()
+        val boxRepo = JitenRepository(
+            prefs, JitenClient(boxTransport), JitenCache(File(dir, "box-cache.json")),
+        )
+        val highlighter = JitenOverlayHighlighter(ctx, prefs, boxRepo)
+        boxTransport.respond(200, resolvedBody(wordId = 33, word = "あす", reading = "", readingIndex = 0))
+        boxTransport.respond(200, com.playtranslate.jiten.jitenLookupBatchBody(listOf(listOf(0))))
+        val boxIdentity = runBlocking {
+            highlighter.highlights(SourceLangId.JA, listOf(line), listOf(listOf(token)))
+        }.identitiesBySlot[0 to 0]
+        val expected = JitenWordIdentity(33, "あす", null, "あす")
+        assertEquals("box identity selects the token's hinted reading", expected, boxIdentity)
+
+        // The DragLookupController's lens row identity through the real
+        // lookUpWord -> PopupData -> Jiten controls path.
+        transport.respond(200, resolvedBody(wordId = 33, word = "あす", reading = "", readingIndex = 0))
+        transport.respond(200, lookupBody(0))
+        controller.lookUpWord(
+            lines = listOf(line),
+            at = DragLookupController.TokenAt(
+                line,
+                token,
+                charOffset = 0,
+                surface = "あす",
+            ),
+            anchor = Rect(0, 0, 100, 30),
+            fromController = false,
+        )
+        awaitUntil("the kana row shows in the lens") {
+            lens.shownRowsForTest().filterIsInstance<DefRow.Word>().any { it.data.word == "あす" }
+        }
+        awaitUntil("the lens row's Jiten identity is recorded") {
+            jitenStatusesForTest().keys.any { it.packId == 33 }
+        }
+        val rowIdentity = jitenStatusesForTest().keys.single { it.packId == 33 }
+        assertEquals("box identity equals its visible lens row identity", boxIdentity, rowIdentity)
     }
 
     @Test
