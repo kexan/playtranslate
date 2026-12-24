@@ -42,14 +42,13 @@ internal class JitenLensController(
     private val scope: CoroutineScope,
     jitenRepositoryOverride: JitenRepository? = null,
     private val prefsOverride: Prefs? = null,
-    /** Per-identity status cache; exposed so the drag controller's existing
-     *  test reflection can still read the same map. */
-    private val jitenStatuses: HashMap<JitenWordIdentity, JitenResolvedStatus?> = HashMap(),
 ) {
     private val jitenRepo: JitenRepository by lazy {
         jitenRepositoryOverride ?: JitenRepository.get(context.applicationContext)
     }
 
+    /** Per-identity status cache. */
+    private val jitenStatuses = HashMap<JitenWordIdentity, JitenResolvedStatus?>()
     /** Failed or non-authoritative reads stay marked so the next lookup/open
      *  retries instead of treating them as loaded. */
     private val jitenFailedStatuses = HashSet<JitenWordIdentity>()
@@ -71,15 +70,12 @@ internal class JitenLensController(
      *  rendered section's controls; the owner rebinds its lens body in place
      *  with [LensScroll.Keep]. */
     var onJitenControlsChanged: (() -> Unit)? = null
-    /** Fired after a review or add refreshes a word's status, with the word's
-     *  surface, the states that decide its box outline, and the account
-     *  session that produced the accepted operation. */
+    /** Fired after a review or add refreshes a word's status, with the exact
+     *  Jiten identity, the states that decide its box outline, and the account
+     *  session that produced the accepted operation. Carrying the exact
+     *  identity keeps an alternative or same-surface homograph from
+     *  recoloring another entry. */
     var onJitenStateChanged:
-        ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)? = null
-    /** The same event carrying the full Jiten identity, so a source-text
-     *  highlighter can update only the spans of that exact entry (an
-     *  alternative or same-surface homograph must not recolor another). */
-    var onJitenIdentityStateChanged:
         ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)? = null
 
     private var accountObserverJob: Job? = null
@@ -108,7 +104,6 @@ internal class JitenLensController(
         currentIdentities = null
         onJitenControlsChanged = null
         onJitenStateChanged = null
-        onJitenIdentityStateChanged = null
     }
 
     private data class JitenPrefState(
@@ -397,8 +392,7 @@ internal class JitenLensController(
         kinds: List<JitenStatusKind>,
         session: JitenSession,
     ) {
-        onJitenStateChanged?.invoke(identity.surface, kinds, session)
-        onJitenIdentityStateChanged?.invoke(identity, kinds, session)
+        onJitenStateChanged?.invoke(identity, kinds, session)
     }
 
     private fun showJitenToast(@StringRes res: Int) {

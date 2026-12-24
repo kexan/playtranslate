@@ -196,25 +196,25 @@ class JitenSaveTest {
     }
 
     @Test
-    fun `resolve 500 returns failed without issuing a word post`() = runBlocking {
+    fun `resolve 500 returns preflight failed without issuing a word post`() = runBlocking {
         val session = repo.session()!!
         transport.respond(500, """{}""")
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
-        assertEquals(JitenSaveOutcome.Failed, outcome)
+        assertEquals(JitenSaveOutcome.PreflightFailed, outcome)
         assertEquals(1, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
 
     @Test
-    fun `resolve 401 returns failed without issuing a word post`() = runBlocking {
+    fun `resolve 401 returns preflight failed without issuing a word post`() = runBlocking {
         val session = repo.session()!!
         transport.respond(401, """{"secret":"revoked"}""")
 
         val outcome = saveWordToJiten(repo, session, identity, null)
 
-        assertEquals(JitenSaveOutcome.Failed, outcome)
+        assertEquals(JitenSaveOutcome.PreflightFailed, outcome)
         assertEquals(1, transport.calls.size)
         assertTrue(noDeckWordPost())
     }
@@ -494,7 +494,7 @@ class JitenSaveTest {
         gate.complete(Unit)
 
         val outcome = withTimeout(5_000) { job.await() }
-        assertTrue("expected Failed, got $outcome", outcome is JitenSaveOutcome.Failed)
+        assertEquals(JitenSaveOutcome.PreflightFailed, outcome)
         assertEquals(1, transport.calls.size)
         assertTrue(noDeckWordPost())
         assertNull(cache.resolved(session.owner, JitenCache.resolveKey(identity)))

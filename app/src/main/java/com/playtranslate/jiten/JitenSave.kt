@@ -15,8 +15,8 @@ sealed interface JitenSaveOutcome {
     /** The word already belongs to the destination deck (even an inactive
      *  one whose membership is omitted from lookup-vocabulary). No write. */
     data object AlreadyInDeck : JitenSaveOutcome
-    /** Preflight failed before any word POST (deck/word-key fetch or stale
-     *  binding); definitive no-write. */
+    /** Preflight failed before any word POST (word resolution, deck/word-key
+     *  fetch or stale binding); definitive no-write. */
     data object PreflightFailed : JitenSaveOutcome
     data object Failed : JitenSaveOutcome
 }
@@ -31,14 +31,12 @@ suspend fun saveWordToJiten(
     val key = try {
         repo.resolveResult(session, identity).getOrElse { e ->
             if (e is CancellationException) throw e
-            return JitenSaveOutcome.Failed
+            return JitenSaveOutcome.PreflightFailed
         }
     } catch (e: CancellationException) {
         throw e
-    } catch (e: JitenAccountChangedException) {
-        return JitenSaveOutcome.Failed
     } catch (_: Throwable) {
-        return JitenSaveOutcome.Failed
+        return JitenSaveOutcome.PreflightFailed
     } ?: return JitenSaveOutcome.WordNotResolved
 
     // Serialize the membership check through the POST for this exact

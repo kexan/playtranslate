@@ -1919,7 +1919,7 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
             val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val callback = requireNotNull(lookup.onJitenStateChanged)
             val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
 
             callback(helloId, listOf(JitenStatusKind.LEARNING), session)
@@ -2048,7 +2048,7 @@ class WordLookupSessionTest {
                     mapOf(0 to JITEN_COLOR_NEW, 1 to JITEN_COLOR_LEARNING)
             }
             val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val callback = requireNotNull(lookup.onJitenStateChanged)
             val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
 
             callback(idB, listOf(JitenStatusKind.DUE), session)
@@ -2110,7 +2110,7 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
             val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val callback = requireNotNull(lookup.onJitenStateChanged)
             callback(lensRowIdentity, listOf(JitenStatusKind.DUE), JitenSession(1L, "ak_test", "owner", 9, 0L))
             awaitHighlight("the lens row's identity recolors that box") {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_DUE)
@@ -2135,7 +2135,7 @@ class WordLookupSessionTest {
                 v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
             }
             val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenIdentityStateChanged)
+            val callback = requireNotNull(lookup.onJitenStateChanged)
             val session = JitenSession(1L, "ak_test", "owner", 9, 0L)
 
             callback(helloId, listOf(JitenStatusKind.DUE), session)

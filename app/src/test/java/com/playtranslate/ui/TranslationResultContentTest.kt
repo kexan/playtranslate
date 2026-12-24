@@ -2033,8 +2033,8 @@ class TranslationResultContentTest {
             page.transport.respond(200, jitenStatesBody(listOf(0)))
             var identityEvents = 0
             var reviewedIdentity: JitenWordIdentity? = null
-            val originalCallback = content.sourceLens.onJitenIdentityStateChanged
-            content.sourceLens.onJitenIdentityStateChanged = { identity, kinds, session ->
+            val originalCallback = content.sourceLens.onJitenStateChanged
+            content.sourceLens.onJitenStateChanged = { identity, kinds, session ->
                 identityEvents++
                 reviewedIdentity = identity
                 originalCallback?.invoke(identity, kinds, session)

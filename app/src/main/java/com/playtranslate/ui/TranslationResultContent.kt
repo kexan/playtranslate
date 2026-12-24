@@ -350,7 +350,7 @@ class TranslationResultContent(
             prefs = prefs,
             jitenRepository = jitenRepository,
         )
-        sourceLens.onJitenIdentityStateChanged = { identity, kinds, session ->
+        sourceLens.onJitenStateChanged = { identity, kinds, session ->
             onSourceJitenStateChanged(identity, kinds, session)
         }
         lookupsRenderer = WordLookupsRenderer(

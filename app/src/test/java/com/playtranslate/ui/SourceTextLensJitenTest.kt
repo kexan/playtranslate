@@ -164,8 +164,8 @@ class SourceTextLensJitenTest {
                 token = TokenSpan(surface = "食べる", lookupForm = "食べる", reading = "たべる"),
             ),
         )
-        lens.onJitenStateChanged = { surface, kinds, _ ->
-            stateChanges += surface to kinds
+        lens.onJitenStateChanged = { identity, kinds, _ ->
+            stateChanges += identity.surface to kinds
         }
     }
 

@@ -13,7 +13,6 @@ import com.playtranslate.TestSecretCodec
 import com.playtranslate.jiten.JitenCache
 import com.playtranslate.jiten.JitenClient
 import com.playtranslate.jiten.JitenRepository
-import com.playtranslate.jiten.JitenResolvedStatus
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenStudyDeck
 import com.playtranslate.jiten.JitenWordIdentity
@@ -98,6 +97,7 @@ class MagnifierLensJitenControllerTest {
     private lateinit var lens: MagnifierLens
     private lateinit var controller: DragLookupController
     private val stateChanges = mutableListOf<Pair<String, List<JitenStatusKind>>>()
+    private val identityStateChanges = mutableListOf<JitenWordIdentity>()
 
     @Suppress("UNCHECKED_CAST")
     private val engines: ConcurrentHashMap<SourceLangId, SourceLanguageEngine>
@@ -111,6 +111,7 @@ class MagnifierLensJitenControllerTest {
         DefinitionShells.reset()
         ShadowToast.reset()
         stateChanges.clear()
+        identityStateChanges.clear()
         dir = Files.createTempDirectory("lens-jiten").toFile()
         prefs = Prefs(ctx, TestSecretCodec())
         prefs.sourceLang = "ja"
@@ -131,7 +132,10 @@ class MagnifierLensJitenControllerTest {
             jitenRepositoryOverride = repo,
             prefsOverride = prefs,
         )
-        controller.onJitenStateChanged = { surface, kinds, _ -> stateChanges += surface to kinds }
+        controller.onJitenStateChanged = { identity, kinds, _ ->
+            stateChanges += identity.surface to kinds
+            identityStateChanges += identity
+        }
     }
 
     @After
@@ -148,6 +152,13 @@ class MagnifierLensJitenControllerTest {
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
+
+    private fun settle() {
+        repeat(20) {
+            idle()
+            Thread.sleep(5)
+        }
+    }
 
     private fun awaitUntil(what: String, done: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 10_000
@@ -211,12 +222,6 @@ class MagnifierLensJitenControllerTest {
     private fun hardAction(): String = requireNotNull(jitenRow().jiten?.jitenHardAction())
     private fun goodAction(): String = requireNotNull(jitenRow().jiten?.jitenGoodAction())
     private fun easyAction(): String = requireNotNull(jitenRow().jiten?.jitenEasyAction())
-
-    @Suppress("UNCHECKED_CAST")
-    private fun jitenStatusesForTest(): MutableMap<JitenWordIdentity, JitenResolvedStatus?> =
-        controller.javaClass.getDeclaredField("jitenStatuses")
-            .apply { isAccessible = true }.get(controller)
-            as MutableMap<JitenWordIdentity, JitenResolvedStatus?>
 
     @Test
     fun `review buttons stay and add hides once the word is in Jiten, with a refresh and box recolors`() {
@@ -299,11 +304,24 @@ class MagnifierLensJitenControllerTest {
         awaitUntil("the kana row shows in the lens") {
             lens.shownRowsForTest().filterIsInstance<DefRow.Word>().any { it.data.word == "あす" }
         }
-        awaitUntil("the lens row's Jiten identity is recorded") {
-            jitenStatusesForTest().keys.any { it.packId == 33 }
+        fun kanaRow(): DefRow.Word =
+            lens.shownRowsForTest().filterIsInstance<DefRow.Word>()
+                .first { it.data.word == "あす" }
+        awaitUntil("the lens row's Jiten controls load") {
+            kanaRow().jiten?.addable == true
         }
-        val rowIdentity = jitenStatusesForTest().keys.single { it.packId == 33 }
-        assertEquals("box identity equals its visible lens row identity", boxIdentity, rowIdentity)
+        transport.respond(200, "{}")
+        transport.respond(200, lookupBody(5))
+        val row = kanaRow()
+        lens.tapRowForTest(row.id, requireNotNull(row.jiten?.jitenGoodAction()))
+        awaitUntil("the lens row emits its reviewed identity") {
+            identityStateChanges.isNotEmpty()
+        }
+        assertEquals(
+            "box identity equals its visible lens row identity",
+            boxIdentity,
+            identityStateChanges.single(),
+        )
     }
 
     @Test
@@ -577,9 +595,11 @@ class MagnifierLensJitenControllerTest {
         lens.tapRowForTest(jitenRow().id, addAction())
 
         awaitControls(addable = false)
-        val snapshot = jitenStatusesForTest().values.single()!!.snapshot
-        assertTrue(snapshot.inJiten())
-        assertEquals(listOf(9), snapshot.decks)
+        awaitUntil("already-in-deck emits the identity state") { stateChanges.isNotEmpty() }
+        assertEquals(
+            listOf("食べる" to listOf(JitenStatusKind.NEW)),
+            stateChanges,
+        )
         assertNull(ShadowToast.getTextOfLatestToast())
         assertEquals(
             0,
@@ -711,13 +731,14 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(500, """{"error":"unavailable"}""")
         startWordLookup()
-        awaitUntil("non-authoritative status cached") { jitenStatusesForTest().isNotEmpty() }
+        awaitUntil("non-authoritative status load answered") {
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") } == 1
+        }
+        settle()
 
-        val status = jitenStatusesForTest().values.single()!!
-        assertFalse("fallback is not authoritative", status.snapshot.authoritative)
-        assertNull("and has no live states", status.snapshot.states)
         val controls = jitenRow().jiten
         assertEquals(currentControls(addable = false), controls)
+        assertNull("fallback has no Add action", jitenRow().jiten?.jitenAddAction())
     }
 
     @Test
@@ -754,7 +775,10 @@ class MagnifierLensJitenControllerTest {
         transport.respond(200, resolvedBody())
         transport.respond(500, """{"error":"unavailable"}""")
         startWordLookup()
-        awaitUntil("initial failed status cached") { jitenStatusesForTest().isNotEmpty() }
+        awaitUntil("initial failed status load answered") {
+            transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") } == 1
+        }
+        settle()
         awaitControls(addable = false)
 
         transport.respond(200, lookupBody(0))

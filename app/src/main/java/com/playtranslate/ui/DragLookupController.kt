@@ -23,7 +23,6 @@ import com.playtranslate.OcrManager
 import com.playtranslate.overlay.OverlayHost
 import com.playtranslate.Prefs
 import com.playtranslate.jiten.JitenRepository
-import com.playtranslate.jiten.JitenResolvedStatus
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
@@ -185,35 +184,22 @@ class DragLookupController(
     private var secondaryLoadJob: Job? = null
 
     // ── Compact lens Jiten controls ─────────────────────────────────────
-    /** Shared Jiten controls/actions owner; the per-identity status cache is
-     *  kept as a field here too so existing tests can inspect it. */
-    private val jitenStatuses = HashMap<JitenWordIdentity, JitenResolvedStatus?>()
+    /** Shared Jiten controls/actions owner. */
     private val jiten = JitenLensController(
         context = context,
         scope = scope,
         jitenRepositoryOverride = jitenRepositoryOverride,
         prefsOverride = prefsOverride,
-        jitenStatuses = jitenStatuses,
     )
 
-    /** Fired after a review or add refreshes a word's status, with the word's
-     *  surface, the states that decide its box outline, and the account
-     *  session that produced the accepted operation. */
+    /** Fired after a review or add refreshes a word's status, with the exact
+     *  Jiten identity, the states that decide its box outline, and the
+     *  account session that produced the accepted operation. */
     var onJitenStateChanged:
-        ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
+        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
         get() = jiten.onJitenStateChanged
         set(value) {
             jiten.onJitenStateChanged = value
-        }
-
-    /** Fired with the full Jiten identity after a review or add refreshes a
-     *  word's status, so a listener can update only the exact entry it
-     *  belongs to (a same-surface alternative must not recolor another). */
-    var onJitenIdentityStateChanged:
-        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
-        get() = jiten.onJitenIdentityStateChanged
-        set(value) {
-            jiten.onJitenIdentityStateChanged = value
         }
 
     /** Where this lens's alerts show (a row's Speak with no engine, its

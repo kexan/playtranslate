@@ -131,23 +131,15 @@ class SourceTextLens(
         prefsOverride = prefs,
     )
 
-    /** Fired after a review or add refreshes a word's status, with the
-     *  word's surface, the states that decide its color, and the account
-     *  session that produced the accepted operation. */
+    /** Fired after a review or add refreshes a word's status, with the exact
+     *  Jiten identity of the reviewed/added row, the states that decide its
+     *  color, and the account session that produced the accepted operation,
+     *  so surfaces recolor only spans of that identity. */
     var onJitenStateChanged:
-        ((surface: String, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
+        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
         get() = jiten.onJitenStateChanged
         set(value) {
             jiten.onJitenStateChanged = value
-        }
-
-    /** The same event carrying the exact Jiten identity of the reviewed/added
-     *  row, for surfaces that must recolor only spans of that identity. */
-    var onJitenIdentityStateChanged:
-        ((identity: JitenWordIdentity, kinds: List<JitenStatusKind>, session: JitenSession) -> Unit)?
-        get() = jiten.onJitenIdentityStateChanged
-        set(value) {
-            jiten.onJitenIdentityStateChanged = value
         }
 
     init {

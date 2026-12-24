@@ -195,7 +195,7 @@ internal class WordLookupSession(
         lookup.onSettled = { onCardGone() }
         lookup.onLaunching = { starting -> onLaunching(starting) }
         lookup.onLaunched = { kind -> onLaunched(kind) }
-        lookup.onJitenIdentityStateChanged = { identity, kinds, session ->
+        lookup.onJitenStateChanged = { identity, kinds, session ->
             updateJitenHighlight(identity, kinds, session)
         }
         jitenChanges?.let { changes ->
@@ -737,7 +737,6 @@ internal class WordLookupSession(
         view.setHighlights(emptyMap(), paletteActive = true)
         pending = false
         lookup.onJitenStateChanged = null
-        lookup.onJitenIdentityStateChanged = null
         lookup.destroy()
     }
 
