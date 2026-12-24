@@ -128,7 +128,7 @@ class SourceTextLensJitenTest {
         prefs = Prefs(app, TestSecretCodec())
         prefs.sourceLang = "ja"
         prefs.setTarget("en")
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         val cache = JitenCache(File(dir, "cache.json"))
         repo = JitenRepository(prefs, JitenClient(transport), cache)
         engines[SourceLangId.JA] = FakeEngine()

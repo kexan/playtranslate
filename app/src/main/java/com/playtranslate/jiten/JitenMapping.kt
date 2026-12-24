@@ -111,7 +111,7 @@ fun formatJitenSentence(sentence: String?, targetSurface: String): String? {
 }
 
 fun staticJitenDecks(decks: List<JitenStudyDeck>): List<JitenStudyDeck> =
-    decks.filter { it.deckType == 2 }
+    decks.filter { it.deckType == 2 && it.isActive }
 
 fun jitenAccountOwner(apiKey: String): String =
     MessageDigest.getInstance("SHA-256")

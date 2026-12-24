@@ -791,6 +791,7 @@ class RootSettingsViewModelTest {
         assertTrue(prefs.replaceJitenAccount("ak_test", -1, ""))
         prefs.jitenDeckId = 7
         prefs.jitenDeckName = "Mining"
+        prefs.jitenDeckIsActive = true
         assertEquals(
             ctx.getString(R.string.settings_jiten_summary_deck, "Mining"),
             jitenSettingsSummary(prefs, ctx),

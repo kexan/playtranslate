@@ -39,6 +39,7 @@ class JitenSaveTest {
         assertTrue(prefs.replaceJitenAccount("ak_A", -1, ""))
         prefs.jitenDeckId = 9
         prefs.jitenDeckName = "Mining"
+        prefs.jitenDeckIsActive = true
         cache = JitenCache(cacheFile)
         repo = JitenRepository(prefs, JitenClient(transport), cache)
     }

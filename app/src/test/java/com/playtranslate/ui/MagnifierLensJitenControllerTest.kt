@@ -114,7 +114,7 @@ class MagnifierLensJitenControllerTest {
         prefs = Prefs(ctx, TestSecretCodec())
         prefs.sourceLang = "ja"
         prefs.setTarget("en")
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         val cache = JitenCache(File(dir, "cache.json"))
         repo = JitenRepository(prefs, JitenClient(transport), cache)
         engines[SourceLangId.JA] = FakeEngine()
@@ -524,6 +524,45 @@ class MagnifierLensJitenControllerTest {
         assertEquals(
             2,
             transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") },
+        )
+    }
+
+    @Test
+    fun `inactive selected deck hides Add and sends no POST`() {
+        prefs.jitenDeckIsActive = false
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = false)
+        assertNull(jitenRow().jiten?.jitenAddAction())
+        repeat(5) {
+            idle()
+            Thread.sleep(5)
+        }
+        assertEquals(
+            0,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
+        )
+    }
+
+    @Test
+    fun `inactive destination after rendered Add refuses dispatch`() {
+        transport.respond(200, resolvedBody())
+        transport.respond(200, lookupBody(0))
+        startWordLookup()
+        awaitControls(addable = true)
+        val add = addAction()
+        prefs.jitenDeckIsActive = false
+
+        lens.tapRowForTest(jitenRow().id, add)
+        repeat(10) {
+            idle()
+            Thread.sleep(5)
+        }
+
+        assertEquals(
+            0,
+            transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") },
         )
     }
 

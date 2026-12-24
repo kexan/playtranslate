@@ -112,9 +112,10 @@ class JitenRepository(
                 val sameAccount = previous == candidate
                 val deckId = if (sameAccount) prefs.jitenDeckId else -1
                 val deckName = if (sameAccount) prefs.jitenDeckName else ""
+                val deckActive = sameAccount && prefs.jitenDeckIsActive
                 // Key and deck change together so a crash can never publish
                 // the new key with the previous account's deck.
-                if (!prefs.replaceJitenAccount(candidate, deckId, deckName)) {
+                if (!prefs.replaceJitenAccount(candidate, deckId, deckName, deckActive)) {
                     return@withLock Result.failure(JitenStorageException())
                 }
                 if (!sameAccount) {
@@ -133,7 +134,7 @@ class JitenRepository(
             stateLock.withLock {
                 // Persist removal first; a failed commit preserves the old
                 // account, deck and cache rather than reporting disconnected.
-                if (!prefs.replaceJitenAccount("", -1, "")) {
+                if (!prefs.replaceJitenAccount("", -1, "", false)) {
                     return@withLock Result.failure(JitenStorageException())
                 }
                 generation.incrementAndGet()
@@ -182,8 +183,11 @@ class JitenRepository(
     suspend fun selectDeck(session: JitenSession, deck: JitenStudyDeck): Boolean =
         stateLock.withLock {
             if (!isAccountCurrentLocked(session)) return@withLock false
+            // Only active static word-list decks can receive saves.
+            if (!deck.isActive || deck.deckType != 2) return@withLock false
             prefs.jitenDeckId = deck.userStudyDeckId
             prefs.jitenDeckName = deck.name
+            prefs.jitenDeckIsActive = true
             deckRevision.incrementAndGet()
             _deckChanges.value = deckRevision.get()
             true
@@ -749,6 +753,21 @@ class JitenRepository(
             if (!isAccountCurrentLocked(session)) {
                 Result.failure(JitenAccountChangedException())
             } else {
+                if (fetched.isSuccess) {
+                    val currentId = prefs.jitenDeckId
+                    if (currentId >= 0) {
+                        val listed = fetched.getOrThrow()
+                            .firstOrNull { it.userStudyDeckId == currentId }
+                        val active = listed != null &&
+                            listed.deckType == 2 &&
+                            listed.isActive
+                        if (prefs.jitenDeckIsActive != active) {
+                            prefs.jitenDeckIsActive = active
+                            deckRevision.incrementAndGet()
+                            _deckChanges.value = deckRevision.get()
+                        }
+                    }
+                }
                 fetched
             }
         }
@@ -774,6 +793,7 @@ class JitenRepository(
     private fun isDeckCurrentLocked(session: JitenSession): Boolean =
         isAccountCurrentLocked(session) &&
             prefs.jitenDeckId == session.deckId &&
+            prefs.jitenDeckIsActive &&
             deckRevision.get() == session.deckRevision
 
     /**

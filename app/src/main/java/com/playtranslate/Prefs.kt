@@ -815,16 +815,23 @@ class Prefs internal constructor(
      * clears the account. On any encryption/verification/commit failure the
      * previous key and deck fields are restored and false is returned.
      */
-    internal fun replaceJitenAccount(apiKey: String, deckId: Int, deckName: String): Boolean {
+    internal fun replaceJitenAccount(
+        apiKey: String,
+        deckId: Int,
+        deckName: String,
+        deckActive: Boolean = false,
+    ): Boolean {
         val storedKey = stageSecret(KEY_JITEN_API_KEY, apiKey) ?: return false
         synchronized(DECRYPTED_SECRETS) {
             val previousStored = sp.getString(KEY_JITEN_API_KEY, null)
             val previousDeckId = sp.getInt(KEY_JITEN_DECK_ID, -1)
             val previousDeckName = sp.getString(KEY_JITEN_DECK_NAME, "") ?: ""
+            val previousDeckActive = sp.getBoolean(KEY_JITEN_DECK_ACTIVE, false)
             val editor = sp.edit()
             editor.putString(KEY_JITEN_API_KEY, storedKey)
             editor.putInt(KEY_JITEN_DECK_ID, deckId)
             editor.putString(KEY_JITEN_DECK_NAME, deckName)
+            editor.putBoolean(KEY_JITEN_DECK_ACTIVE, deckActive)
             val committed = jitenCommitForTest?.invoke(editor) ?: editor.commit()
             if (!committed) {
                 val restore = sp.edit()
@@ -832,6 +839,7 @@ class Prefs internal constructor(
                 else restore.putString(KEY_JITEN_API_KEY, previousStored)
                 restore.putInt(KEY_JITEN_DECK_ID, previousDeckId)
                 restore.putString(KEY_JITEN_DECK_NAME, previousDeckName)
+                restore.putBoolean(KEY_JITEN_DECK_ACTIVE, previousDeckActive)
                 restore.commit()
                 return false
             }
@@ -1110,6 +1118,12 @@ class Prefs internal constructor(
     var jitenDeckName: String
         get() = sp.getString(KEY_JITEN_DECK_NAME, "") ?: ""
         set(v) = sp.edit { putString(KEY_JITEN_DECK_NAME, v) }
+
+    /** Whether [jitenDeckId] is a known-active static study deck. Default
+     *  false: an unknown/migrated selection stays blocked from saves. */
+    var jitenDeckIsActive: Boolean
+        get() = sp.getBoolean(KEY_JITEN_DECK_ACTIVE, false)
+        set(v) = sp.edit { putBoolean(KEY_JITEN_DECK_ACTIVE, v) }
 
     /** Show Jiten status chips on dictionary entries. Default on. */
     var jitenShowStatus: Boolean
@@ -2595,6 +2609,7 @@ class Prefs internal constructor(
         const val KEY_JITEN_API_KEY                 = "jiten_api_key"
         const val KEY_JITEN_DECK_ID                 = "jiten_deck_id"
         const val KEY_JITEN_DECK_NAME               = "jiten_deck_name"
+        const val KEY_JITEN_DECK_ACTIVE             = "jiten_deck_active"
         const val KEY_JITEN_SHOW_STATUS             = "jiten_show_status"
         const val KEY_JITEN_SHOW_FREQUENCY          = "jiten_show_frequency"
         const val KEY_JITEN_USE_TWO_GRADES          = "jiten_use_two_grades"

@@ -121,7 +121,7 @@ internal class JitenLensController(
         val prefs = prefsOverride ?: Prefs(context)
         JitenPrefState(
             configured = prefs.sourceLangId == SourceLangId.JA && prefs.jitenApiKey.isNotBlank(),
-            deckSelected = prefs.jitenDeckId >= 0,
+            deckSelected = prefs.jitenDeckId >= 0 && prefs.jitenDeckIsActive,
             useTwoGrades = prefs.jitenUseTwoGrades,
         )
     } catch (t: Throwable) {

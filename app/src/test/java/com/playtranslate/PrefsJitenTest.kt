@@ -29,6 +29,7 @@ class PrefsJitenTest {
         assertEquals("", prefs.jitenApiKey)
         assertEquals(-1, prefs.jitenDeckId)
         assertEquals("", prefs.jitenDeckName)
+        assertFalse(prefs.jitenDeckIsActive)
         assertTrue(prefs.jitenShowStatus)
         assertTrue(prefs.jitenShowFrequency)
         assertFalse(prefs.jitenUseTwoGrades)
@@ -67,6 +68,7 @@ class PrefsJitenTest {
         val prefs = Prefs(ctx, TestSecretCodec())
         prefs.jitenDeckId = 42
         prefs.jitenDeckName = "Core 2k"
+        prefs.jitenDeckIsActive = true
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
         prefs.jitenUseTwoGrades = true
@@ -74,6 +76,7 @@ class PrefsJitenTest {
         val again = Prefs(ctx, TestSecretCodec())
         assertEquals(42, again.jitenDeckId)
         assertEquals("Core 2k", again.jitenDeckName)
+        assertTrue(again.jitenDeckIsActive)
         assertFalse(again.jitenShowStatus)
         assertFalse(again.jitenShowFrequency)
         assertTrue(again.jitenUseTwoGrades)
@@ -82,7 +85,7 @@ class PrefsJitenTest {
 
     @Test fun `jiten account transaction commits key and deck together and preserves previous on failure`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining", true))
         val oldStored = sp().getString("jiten_api_key", null)
 
         // Encryption failure leaves key and both deck fields untouched.
@@ -90,6 +93,7 @@ class PrefsJitenTest {
         assertEquals(oldStored, sp().getString("jiten_api_key", null))
         assertEquals(7, sp().getInt("jiten_deck_id", -1))
         assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+        assertTrue(sp().getBoolean("jiten_deck_active", false))
 
         // Verification failure also leaves everything untouched.
         val rejectCandidate = object : SecretCodec {
@@ -104,14 +108,16 @@ class PrefsJitenTest {
         assertEquals(oldStored, sp().getString("jiten_api_key", null))
         assertEquals(7, sp().getInt("jiten_deck_id", -1))
         assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+        assertTrue(sp().getBoolean("jiten_deck_active", false))
 
-        // Commit failure restores all three fields to the previous account.
+        // Commit failure restores all fields to the previous account.
         prefs.jitenCommitForTest = { false }
-        assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New"))
+        assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New", true))
         prefs.jitenCommitForTest = null
         assertEquals(oldStored, sp().getString("jiten_api_key", null))
         assertEquals(7, sp().getInt("jiten_deck_id", -1))
         assertEquals("Mining", sp().getString("jiten_deck_name", ""))
+        assertTrue(sp().getBoolean("jiten_deck_active", false))
         assertEquals("ak_old", Prefs(ctx, TestSecretCodec()).jitenApiKey)
 
         // Success publishes key + cleared deck atomically; clearing works too.
@@ -119,13 +125,14 @@ class PrefsJitenTest {
         assertEquals("ak_new", Prefs(ctx, TestSecretCodec()).jitenApiKey)
         assertEquals(-1, sp().getInt("jiten_deck_id", 7))
         assertEquals("", sp().getString("jiten_deck_name", "x"))
+        assertFalse(sp().getBoolean("jiten_deck_active", true))
         assertTrue(prefs.replaceJitenAccount("", -1, ""))
         assertEquals("", Prefs(ctx, TestSecretCodec()).jitenApiKey)
     }
 
     @Test fun `failed commit after editor changes memory still restores previous account and deck`() {
         val prefs = Prefs(ctx, TestSecretCodec())
-        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_old", 7, "Mining", true))
         val oldStored = sp().getString("jiten_api_key", null)
 
         var mutated = false
@@ -137,7 +144,7 @@ class PrefsJitenTest {
             false
         }
         try {
-            assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New"))
+            assertFalse(prefs.replaceJitenAccount("ak_new", 9, "New", true))
         } finally {
             prefs.jitenCommitForTest = null
         }
@@ -149,9 +156,11 @@ class PrefsJitenTest {
         assertEquals("ak_old", prefs.jitenApiKey)
         assertEquals(7, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
+        assertTrue(prefs.jitenDeckIsActive)
         val reopened = Prefs(ctx, TestSecretCodec())
         assertEquals("ak_old", reopened.jitenApiKey)
         assertEquals(7, reopened.jitenDeckId)
         assertEquals("Mining", reopened.jitenDeckName)
+        assertTrue(reopened.jitenDeckIsActive)
     }
 }

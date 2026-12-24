@@ -64,7 +64,8 @@ fun showJitenWordAction(
     configured: Boolean,
     deckId: Int,
     sourceLangId: SourceLangId,
-): Boolean = configured && deckId >= 0 && sourceLangId == SourceLangId.JA
+    deckActive: Boolean = false,
+): Boolean = configured && deckId >= 0 && deckActive && sourceLangId == SourceLangId.JA
 
 @StringRes
 fun jitenSaveOutcomeRes(outcome: JitenSaveOutcome): Int = when (outcome) {

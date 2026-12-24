@@ -100,7 +100,7 @@ class JitenOverlayHighlighterTest {
     }
 
     private fun configureKey(key: String = "ak_A") {
-        assertTrue(prefs.replaceJitenAccount(key, 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount(key, 9, "Mining", true))
     }
 
     private fun installEngine(
@@ -970,7 +970,7 @@ class JitenOverlayHighlighterTest {
         // Seed a readable key under a working codec, then read it under a
         // codec that has lost the key: the guard read throws or yields no
         // key; either way highlights are empty, not a crash.
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         var lookups = 0
         installEngine(SourceLangId.JA) { _, _ ->
             lookups++
@@ -993,7 +993,7 @@ class JitenOverlayHighlighterTest {
 
     @Test fun `malformed preferences degrade span highlights to none`() = runBlocking {
         val failingPrefs = Prefs(ctx, TestSecretCodec(encryptWorks = true, decryptWorks = false))
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         var lookups = 0
         installEngine(SourceLangId.JA) { _, _ ->
             lookups++

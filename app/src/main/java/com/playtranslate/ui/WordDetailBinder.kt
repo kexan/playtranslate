@@ -39,6 +39,7 @@ import com.playtranslate.audio.PronunciationPlayer
 import com.playtranslate.jiten.JitenRepository
 import com.playtranslate.jiten.JitenSaveOutcome
 import com.playtranslate.jiten.JitenWordIdentity
+import com.playtranslate.jiten.inJiten
 import com.playtranslate.jiten.jitenWordIdentity
 import com.playtranslate.jiten.saveWordToJiten
 import com.playtranslate.language.DefinitionResolver
@@ -550,6 +551,7 @@ class WordDetailBinder(
                 prefs.jitenApiKey.isNotBlank(),
                 prefs.jitenDeckId,
                 sourceLangId,
+                prefs.jitenDeckIsActive,
             )
         } catch (e: CancellationException) {
             throw e
@@ -982,6 +984,71 @@ class WordDetailBinder(
                                     }
                                     return@launch
                                 }
+                                // Membership may have changed since this page
+                                // loaded (e.g. a lens saved the same word):
+                                // a fresh authoritative read gates the write.
+                                val freshResult = try {
+                                    withContext(Dispatchers.IO) {
+                                        repo.resolveStatus(boundSession, jitenIdentity)
+                                    }
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                                val stillBoundAfter =
+                                    boundSession.generation == repo.currentAccountGeneration() &&
+                                        boundSession.deckRevision == repo.currentDeckRevision() &&
+                                        repo.isAccountCurrent(boundSession) &&
+                                        repo.isDeckCurrent(boundSession)
+                                if (!stillBoundAfter) {
+                                    withContext(Dispatchers.Main) {
+                                        if (ui.isAlive) {
+                                            jitenAddPending = false
+                                            jitenBufferedMembership = null
+                                            jitenMembership = JitenWordMembership()
+                                            renderJitenSavePill()
+                                        }
+                                    }
+                                    return@launch
+                                }
+                                val freshSnapshot = freshResult?.getOrNull()?.snapshot
+                                val freshAuthoritative = freshSnapshot != null &&
+                                    freshSnapshot.authoritative &&
+                                    freshSnapshot.states != null
+                                if (!freshAuthoritative) {
+                                    withContext(Dispatchers.Main) {
+                                        if (ui.isAlive) {
+                                            jitenAddPending = false
+                                            jitenBufferedMembership = null
+                                            jitenMembership = JitenWordMembership()
+                                            if (repo.isDeckCurrent(boundSession)) {
+                                                Toast.makeText(
+                                                    ctx,
+                                                    R.string.jiten_save_failed,
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            renderJitenSavePill()
+                                        }
+                                    }
+                                    return@launch
+                                }
+                                if (freshSnapshot.inJiten()) {
+                                    withContext(Dispatchers.Main) {
+                                        if (ui.isAlive) {
+                                            jitenAddPending = false
+                                            jitenBufferedMembership = null
+                                            jitenMembership = JitenWordMembership(
+                                                known = true,
+                                                inJiten = true,
+                                                session = boundSession,
+                                            )
+                                            renderJitenSavePill()
+                                        }
+                                    }
+                                    return@launch
+                                }
                                 val saved = saveWordToJiten(
                                     repo, boundSession, jitenIdentity, sentence,
                                 )
@@ -1092,6 +1159,9 @@ class WordDetailBinder(
                             return@launch
                         }
                     }
+                } else {
+                    btnAddJiten.isVisible = false
+                    btnAddJiten.isEnabled = false
                 }
             }
 

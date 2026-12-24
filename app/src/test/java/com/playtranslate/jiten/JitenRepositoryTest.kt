@@ -104,6 +104,7 @@ class JitenRepositoryTest {
         val brokenPrefs = Prefs(ctx, TestSecretCodec(encryptWorks = false))
         brokenPrefs.jitenDeckId = 7
         brokenPrefs.jitenDeckName = "Mining"
+        brokenPrefs.jitenDeckIsActive = true
         val brokenCache = JitenCache(File(dir, "broken.json"))
         val seedOwner = "seed"
         brokenCache.bindOwner(seedOwner)
@@ -135,6 +136,7 @@ class JitenRepositoryTest {
         assertTrue(goodPrefs.replaceJitenAccount("ak_old", -1, ""))
         goodPrefs.jitenDeckId = 9
         goodPrefs.jitenDeckName = "Mining"
+        goodPrefs.jitenDeckIsActive = true
         val oldStored = sp().getString("jiten_api_key", null)
         assertEquals(TestSecretCodec.enc("jiten_api_key", "ak_old"), oldStored)
 
@@ -169,6 +171,7 @@ class JitenRepositoryTest {
         assertEquals("ak_old", badRepo.session()!!.apiKey)
         assertEquals(9, badPrefs.jitenDeckId)
         assertEquals("Mining", badPrefs.jitenDeckName)
+        assertTrue(badPrefs.jitenDeckIsActive)
         assertTrue(JitenCache(cacheFile).isTracked(ownerOld, JitenKey(5, 0)))
         assertEquals(77L, JitenCache(cacheFile).lastSyncAt(ownerOld))
     }
@@ -330,6 +333,7 @@ class JitenRepositoryTest {
         assertTrue(repo.selectDeck(oldDeckSession, deck))
         assertEquals(7, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
+        assertTrue(prefs.jitenDeckIsActive)
         assertEquals(7, repo.session()!!.deckId)
 
         // A session saved with the previous deck id fails add before any POST.
@@ -340,6 +344,45 @@ class JitenRepositoryTest {
         // Chip/account sessions with the old deck id remain account-current.
         assertTrue(repo.isAccountCurrent(oldDeckSession))
         assertEquals(7, prefs.jitenDeckId)
+    }
+
+    @Test
+    fun `selectDeck rejects inactive and non-static decks`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val session = repo.session()!!
+
+        assertFalse(repo.selectDeck(session, JitenStudyDeck(8, "Paused", 2, isActive = false)))
+        assertFalse(repo.selectDeck(session, JitenStudyDeck(9, "Dynamic", 3, isActive = true)))
+        assertEquals(-1, prefs.jitenDeckId)
+        assertEquals("", prefs.jitenDeckName)
+        assertFalse(prefs.jitenDeckIsActive)
+        assertEquals(-1, repo.session()!!.deckId)
+    }
+
+    @Test
+    fun `studyDecks refreshes selected active state and addToDeck refuses inactive destination`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "Mining", 2)))
+        val session = repo.session()!!
+        assertTrue(prefs.jitenDeckIsActive)
+        assertTrue(repo.isDeckCurrent(session))
+
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":7,"name":"Mining","deckType":2,"isActive":false}]""",
+        )
+        val decks = repo.studyDecks(session).getOrThrow()
+        assertFalse(decks.single().isActive)
+        assertFalse(prefs.jitenDeckIsActive)
+        assertFalse(repo.isDeckCurrent(session))
+
+        val callsBefore = transport.calls.size
+        val add = repo.addToDeck(session, JitenKey(1, 0), null)
+        assertTrue(add.exceptionOrNull() is JitenAccountChangedException)
+        assertEquals(callsBefore, transport.calls.size)
     }
 
     @Test

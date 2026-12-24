@@ -121,11 +121,12 @@ class JitenMappingTest {
         assertFalse(text.contains("ak_secret_key"))
     }
 
-    @Test fun `only static decks are selectable`() {
+    @Test fun `only active static decks are selectable`() {
         val decks = listOf(
             JitenStudyDeck(1, "Media", deckType = 0),
-            JitenStudyDeck(2, "Mining", deckType = 2),
+            JitenStudyDeck(2, "Mining", deckType = 2, isActive = true),
             JitenStudyDeck(3, "Smart", deckType = 3),
+            JitenStudyDeck(4, "Paused", deckType = 2, isActive = false),
         )
         assertEquals(listOf(2), staticJitenDecks(decks).map { it.userStudyDeckId })
     }

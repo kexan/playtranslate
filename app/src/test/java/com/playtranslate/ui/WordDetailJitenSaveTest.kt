@@ -170,7 +170,7 @@ class WordDetailJitenSaveTest {
         prefs = Prefs(app, TestSecretCodec())
         prefs.sourceLang = "ja"
         prefs.setTarget("en")
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         prefs.jitenShowStatus = false
         prefs.jitenShowFrequency = false
         cache = JitenCache(File(dir, "cache.json"))
@@ -261,12 +261,13 @@ class WordDetailJitenSaveTest {
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
         jitenPill.performClick()
         awaitUntil("add request in flight") { entered.isCompleted }
-        assertEquals(3, transport.calls.size)
+        assertEquals(4, transport.calls.size)
         assertTrue("save request targets the deck", transport.calls.last().url.endsWith("/srs/study-decks/9/words"))
         assertFalse("pill blocks taps while saving", jitenPill.isEnabled)
 
@@ -443,6 +444,7 @@ class WordDetailJitenSaveTest {
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -539,6 +541,7 @@ class WordDetailJitenSaveTest {
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
 
@@ -557,6 +560,7 @@ class WordDetailJitenSaveTest {
         val gate = CompletableDeferred<Unit>()
         val entered = CompletableDeferred<Unit>()
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
         transport.respondDelayed(200, ADDED, gate) { entered.complete(Unit) }
         openWord("食べる")
@@ -868,6 +872,7 @@ class WordDetailJitenSaveTest {
     fun `ambiguous add failure hides save pill and blocks retry`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
         transport.respond(500, """{"secret":"do-not-show"}""")
         openWord("食べる")
         val before = transport.calls.count {
@@ -924,6 +929,7 @@ class WordDetailJitenSaveTest {
 
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(500, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -994,6 +1000,7 @@ class WordDetailJitenSaveTest {
 
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -1062,6 +1069,7 @@ class WordDetailJitenSaveTest {
 
         val addGate = CompletableDeferred<Unit>()
         val addEntered = CompletableDeferred<Unit>()
+        transport.respond(200, lookupBody(0))
         transport.respondDelayed(404, """{}""", addGate) { addEntered.complete(Unit) }
         jitenPill.performClick()
         awaitUntil("add request in flight") { addEntered.isCompleted }
@@ -1104,6 +1112,7 @@ class WordDetailJitenSaveTest {
     fun `non-ambiguous deck-missing outcome keeps save pill eligible`() {
         transport.respond(200, RESOLVED)
         transport.respond(200, lookupBody(0))
+        transport.respond(200, lookupBody(0))
         transport.respond(404, """{}""")
         openWord("食べる")
 
@@ -1124,8 +1133,136 @@ class WordDetailJitenSaveTest {
     }
 
     @Test
+    fun `detail save rechecks membership and blocks repeat add`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        val lookupsBefore = transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") }
+
+        transport.respond(200, lookupBody(0, decks = listOf(9)))
+        jitenPill.performClick()
+        awaitUntil("fresh membership hides the pill") {
+            !jitenPill.isVisible && !jitenPill.isEnabled &&
+                transport.calls.count { it.url.endsWith("/reader/lookup-vocabulary") } ==
+                lookupsBefore + 1
+        }
+        settle()
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertNull("no misleading save toast", ShadowToast.getTextOfLatestToast())
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `fresh membership failure hides save pill and sends no add`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        transport.respond(503, """{}""")
+
+        jitenPill.performClick()
+        awaitUntil("fresh membership failure toast") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.jiten_save_failed)
+        }
+        awaitUntil("fresh membership failure hides pill") {
+            !jitenPill.isVisible &&
+                !jitenPill.isEnabled &&
+                jitenPill.getChildAt(0).isVisible &&
+                (0 until jitenPill.childCount).none {
+                    val child = jitenPill.getChildAt(it)
+                    child is ProgressBar && child.isVisible
+                }
+        }
+        settle()
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `account change during fresh membership check aborts without write`() {
+        val gate = CompletableDeferred<Unit>()
+        val entered = CompletableDeferred<Unit>()
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        transport.respondDelayed(200, lookupBody(0), gate) { entered.complete(Unit) }
+
+        jitenPill.performClick()
+        awaitUntil("fresh membership check in flight") { entered.isCompleted }
+        transport.respond(200, """{"mastered":0}""")
+        runBlocking { repo.connect("ak_B").getOrThrow() }
+        gate.complete(Unit)
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `inactive selected deck hides save pill and sends no save`() {
+        prefs.jitenDeckIsActive = false
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        bindWord("食べる")
+        awaitDefinitionsAndAnki()
+        settle()
+
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        jitenPill.performClick()
+        idle()
+        settle()
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
+    fun `inactive destination after eligible render refuses save`() {
+        transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
+        openWord("食べる")
+        prefs.jitenDeckIsActive = false
+
+        jitenPill.performClick()
+        idle()
+        settle()
+
+        assertEquals(
+            0,
+            transport.calls.count {
+                it.url.contains("/srs/study-decks/") && it.url.endsWith("/words")
+            },
+        )
+        assertFalse(jitenPill.isVisible)
+        assertFalse(jitenPill.isEnabled)
+        assertTrue(failures.toString(), failures.isEmpty())
+    }
+
+    @Test
     fun `current save shows its toast and hides the pill once the word is in Jiten`() {
         transport.respond(200, RESOLVED)
+        transport.respond(200, lookupBody(0))
         transport.respond(200, lookupBody(0))
         transport.respond(200, ADDED)
         openWord("食べる")

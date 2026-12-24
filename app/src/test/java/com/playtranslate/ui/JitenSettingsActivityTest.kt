@@ -296,7 +296,7 @@ class JitenSettingsActivityTest {
 
     @Test
     fun `failed disconnect surfaces storage error and keeps the account connected`() {
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         transport.respond(200, trackedBody(JitenKey(1, 0)))
 
         controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
@@ -320,7 +320,30 @@ class JitenSettingsActivityTest {
         assertEquals("ak_A", prefs.jitenApiKey)
         assertEquals(9, prefs.jitenDeckId)
         assertEquals("Mining", prefs.jitenDeckName)
+        assertTrue(prefs.jitenDeckIsActive)
         assertTrue(runBlocking { repo.session() != null })
+    }
+
+    @Test
+    fun `deck fetch marks an inactive stored deck inactive and offers no inactive deck`() {
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
+        transport.respond(200, trackedBody())
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":9,"name":"Mining","deckType":2,"isActive":false}]""",
+        )
+        controller = Robolectric.buildActivity(JitenSettingsActivity::class.java).setup()
+        val root = controller.get().window.decorView
+        await("initial sync call") { transport.calls.size == 1 }
+        assertTrue(prefs.jitenDeckIsActive)
+
+        rowFor(ctx.getString(R.string.jiten_settings_deck_row), root).performClick()
+        await("deck fetch call") { transport.calls.size == 2 }
+        await("no active static decks toast") {
+            ShadowToast.getTextOfLatestToast() ==
+                ctx.getString(R.string.jiten_settings_no_static_decks)
+        }
+        assertFalse(prefs.jitenDeckIsActive)
     }
 
     @Test

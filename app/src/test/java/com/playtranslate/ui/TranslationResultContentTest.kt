@@ -1579,7 +1579,7 @@ class TranslationResultContentTest {
 
     private fun openJitenPage(entries: Map<String, DictionaryEntry> = jitenEntries()): JitenPage {
         val prefs = Prefs(activity, TestSecretCodec())
-        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining"))
+        assertTrue(prefs.replaceJitenAccount("ak_A", 9, "Mining", true))
         prefs.jitenHighlightSource = true
         val dir = Files.createTempDirectory("content-jiten").toFile()
         val transport = RecordingTransport()
@@ -1793,7 +1793,7 @@ class TranslationResultContentTest {
                 gate,
             ) { entered.complete(Unit) }
             page.transport.respond(200, jitenStatesBody(listOf(1), listOf(1)))
-            assertTrue(page.prefs.replaceJitenAccount("ak_B", 9, "Mining"))
+            assertTrue(page.prefs.replaceJitenAccount("ak_B", 9, "Mining", true))
 
             waitUntil("precondition: B's replacement lookup started") { entered.isCompleted }
             // B's resolution is still held; A's colors must already be gone.

@@ -84,8 +84,16 @@ class JitenClientTest {
         assertEquals("ak_test", transport.last.headers["X-Api-Key"])
         assertTrue(transport.last.body!!.contains("\"words\":[[123,2]]"))
 
-        transport.respond(200, """[{"userStudyDeckId":5,"name":"Mining","deckType":2}]""")
-        assertEquals(5, client.fetchStudyDecks("ak_test").single().userStudyDeckId)
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":5,"name":"Mining","deckType":2,"isActive":true},""" +
+                """{"userStudyDeckId":6,"name":"Paused","deckType":2,"isActive":false}]""",
+        )
+        val studyDecks = client.fetchStudyDecks("ak_test")
+        assertEquals(5, studyDecks[0].userStudyDeckId)
+        assertTrue(studyDecks[0].isActive)
+        assertEquals(6, studyDecks[1].userStudyDeckId)
+        assertFalse(studyDecks[1].isActive)
     }
 
     @Test fun `review posts rating and client request id with sanitized errors`() = runBlocking {

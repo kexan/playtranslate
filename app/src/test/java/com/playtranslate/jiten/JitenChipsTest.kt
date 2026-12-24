@@ -87,6 +87,7 @@ class JitenChipsTest {
     private fun configure(key: String = "ak_test") {
         assertTrue(prefs.replaceJitenAccount(key, -1, ""))
         prefs.jitenDeckId = 9
+        prefs.jitenDeckIsActive = true
         prefs.jitenShowStatus = true
         prefs.jitenShowFrequency = true
     }

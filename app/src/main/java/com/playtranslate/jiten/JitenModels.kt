@@ -99,6 +99,7 @@ data class JitenStudyDeck(
     val userStudyDeckId: Int,
     val name: String = "",
     val deckType: Int = 0,
+    val isActive: Boolean = true,
 )
 
 @Serializable
