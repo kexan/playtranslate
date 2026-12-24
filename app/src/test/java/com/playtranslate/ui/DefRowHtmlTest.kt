@@ -894,7 +894,7 @@ class DefRowHtmlTest {
                 meaning = "", importedGroups = listOf(group(below = true)),
             ),
             content,
-        )
+        ).also { assertTrue(it, it.contains("structured cat")) }
     }
 
     // ── The compact lens row's Jiten controls ───────────────────────────

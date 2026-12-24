@@ -1129,6 +1129,8 @@ class WordLookupSessionTest {
     private fun WordBoxesView.awaitHighlights(message: String, expected: Map<Int, Int>) =
         awaitHighlight(message) { highlights() == expected }
 
+    private fun newSessionChildren(before: Set<Job>): List<Job> = scope.coroutineContext[Job]!!.children.filter { it !in before }.toList()
+
     private fun colors(
         vararg pairs: Pair<Pair<Int, Int>, Int>,
         identities: Map<Pair<Int, Int>, JitenWordIdentity> = helloWorldIdentities,
@@ -1236,10 +1238,11 @@ class WordLookupSessionTest {
             }
         }
         try {
+            val jobsBefore = scope.coroutineContext[Job]!!.children.toSet()
             s.load(listOf(helloWorld), null, 0L)
             settleSession(s)
             awaitHighlight("first highlight loader starts") { firstStarted.isCompleted }
-            val firstJob = s.field<Job?>("highlightsJob")
+            val firstJob = newSessionChildren(jobsBefore).single { it.isActive }
 
             val other = line("other", 300, (0 until 5).map { 500 + it * 20 })
             s.load(listOf(other), null, 0L)
@@ -1247,7 +1250,7 @@ class WordLookupSessionTest {
             v.awaitHighlights("the new load's highlights apply", mapOf(0 to Color.BLUE))
 
             firstGate.complete(Unit)
-            awaitHighlight("older load finished and ignored") { firstJob?.isCompleted != false }
+            awaitHighlight("older load finished and ignored") { firstJob.isCompleted }
             assertEquals(
                 "an older load's result cannot overwrite the new load's colors",
                 mapOf(0 to Color.BLUE),
@@ -1263,33 +1266,33 @@ class WordLookupSessionTest {
     }
 
     @Test fun `failed loader or ineligible publication leaves boxes unhighlighted and falls back`() {
-        val cases = listOf<Pair<String, suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult>>(
-            "throws" to { _, _ -> error("highlights unavailable") },
-            "ineligible publication" to { _, _ ->
-                JitenHighlightResult(
-                    colors = mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE),
-                    current = { false },
-                )
-            },
+        val cases = listOf<Triple<String, suspend (List<OcrManager.OcrLine>, List<List<TokenSpan>>) -> JitenHighlightResult, Boolean>>(
+            Triple("throws", { _, _ -> error("highlights unavailable") }, false),
+            Triple("ineligible publication", { _, _ -> JitenHighlightResult(mapOf((0 to 0) to Color.RED, (0 to 1) to Color.BLUE), current = { false }) }, false),
+            Triple("active neutral", { _, _ -> JitenHighlightResult(emptyMap(), paletteActive = true, identitiesBySlot = helloWorldIdentities, current = { true }) }, true),
         )
-        for ((label, loader) in cases) {
-            var called = false
+        for ((label, loader, paletteActive) in cases) {
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
             val (s, v) = highlightSession { lines, tokens ->
-                called = true
+                started.complete(Unit)
+                release.await()
                 loader(lines, tokens)
             }
+            val jobsBefore = scope.coroutineContext[Job]!!.children.toSet()
             try {
                 s.load(listOf(helloWorld), null, 0L)
                 settleSession(s)
-                awaitHighlight("$label: loader ran and finished") {
-                    called && s.field<Job?>("highlightsJob")?.isCompleted != false
-                }
+                awaitHighlight("$label: loader starts") { started.isCompleted }
+                val job = newSessionChildren(jobsBefore).single { it.isActive }
+                release.complete(Unit)
+                awaitHighlight("$label: loader finished and ignored") { job.isCompleted }
                 idle()
                 assertEquals(listOf("hello", "world"), v.shownBoxes.map { it.surface })
                 assertFalse(s.pending)
                 assertFalse(s.hasCard)
                 assertTrue("$label: no highlights", v.highlights().isEmpty())
-                assertFalse("$label: falls back to accent markers", v.paletteActive())
+                assertEquals("$label: palette state forwarded", paletteActive, v.paletteActive())
                 assertTrue(s.tokenHighlights().isEmpty())
             } finally {
                 s.release()
@@ -1666,8 +1669,7 @@ class WordLookupSessionTest {
                 gate.complete(Unit)
                 v.awaitHighlights("$mode: B's batch completes and applies", mapOf(0 to JITEN_COLOR_NEW))
 
-                // Once painted, the rejected update and a session-less
-                // callback are also no-ops.
+                // Once painted, the rejected update and session-less callback are no-ops.
                 s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE), staleSession)
                 s.updateJitenHighlight(worldId, listOf(JitenStatusKind.LEARNING))
                 repeat(5) { idle() }
@@ -1715,9 +1717,7 @@ class WordLookupSessionTest {
             awaitHighlight("replacement tokenization starts") { tokStarted.isCompleted }
             assertTrue("boxes are still the old ones", s.pending)
 
-            // A stale callback for the old word must be rejected while the
-            // replacement tokenization is pending: its slot will belong to
-            // another word.
+            // A stale callback for an old word is rejected during pending tokenization.
             s.updateJitenHighlight(helloId, listOf(JitenStatusKind.DUE))
             idle()
             assertTrue(

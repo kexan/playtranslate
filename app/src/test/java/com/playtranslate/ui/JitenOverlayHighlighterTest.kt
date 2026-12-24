@@ -468,9 +468,8 @@ class JitenOverlayHighlighterTest {
 
     @Test fun `resolver or state failure degrades to no highlights and never paints the warm cache`() = runBlocking {
         configureKey()
-        val highlighter = highlighter { _, _ ->
-            DictionaryResponse(listOf(entry(3, "食べる", "たべる")))
-        }
+        val jitenEntries = mapOf("飲む" to entry(4, "飲む", "のむ"), "食べる" to entry(3, "食べる", "たべる"))
+        val highlighter = highlighter { word, _ -> jitenEntries[word]?.let { DictionaryResponse(listOf(it)) } }
         val tokens = listOf(listOf(TokenSpan("食べる", "食べる", "たべる")))
 
         transport.respond(500, """{"error":"down"}""")
@@ -502,15 +501,17 @@ class JitenOverlayHighlighterTest {
         assertEquals(1, transport.calls.size - callsWarm)
         assertTrue(transport.last.url.endsWith("/reader/lookup-vocabulary"))
         assertFalse(failed.isCurrent())
-        // Span failures keep current classification ranges so newer overrides merge.
-        val spans = listOf(tapSpan(0..1, "食べる", "たべる"))
-        val identity = JitenWordIdentity(3, "食べる", "たべる", "食べる")
+        // Span failures keep current classification ranges; use a fresh identity for resolver failure.
+        val spans = listOf(tapSpan(0..1, "飲む", "のむ"))
+        val identity = JitenWordIdentity(4, "飲む", "のむ", "飲む")
         transport.respond(500, """{"error":"down"}""")
         val failedSpanResolve = highlighter.highlightsForSpans(SourceLangId.JA, spans)
         assertTrue(failedSpanResolve.colors.isEmpty())
         assertEquals(mapOf(identity to listOf(0..1)), failedSpanResolve.rangesByIdentity)
+        assertTrue(transport.last.url.endsWith("/user/vocabulary/resolve-words"))
         assertTrue("a current eligible failure still merges newer overrides", failedSpanResolve.isCurrent())
 
+        transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(4, "飲む", "のむ", 0)))
         transport.respond(200, lookupRows(listOf(0)))
         val warmSpan = highlighter.highlightsForSpans(SourceLangId.JA, spans)
         assertEquals(mapOf(0..1 to JITEN_COLOR_NEW), warmSpan.colors)

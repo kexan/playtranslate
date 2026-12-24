@@ -1863,9 +1863,12 @@ class TranslationResultContentTest {
                 // The bottom lens's status load for 食べる (resolve + state).
                 page.transport.respond(200, jitenResolvedRowsBody(jitenResolvedRow(3, "食べる", "たべる")))
                 page.transport.respond(200, jitenLookupRows(listOf(0)))
+                val jobsBefore = scope.coroutineContext[Job]!!.children.toSet()
                 content.renderWordLookups(analyzed)
                 waitUntil("$label: the batch resolve is held") { batchEntered.isCompleted }
                 assertEquals("$label: only the held batch resolve ran", 1, page.transport.calls.size)
+                val batchJob = scope.coroutineContext[Job]!!.children
+                    .single { it !in jobsBefore && it.isActive }
 
                 content.sourceLens.onTapAtOffset(2)
                 waitUntil("$label: the bottom lens shows the word with Add") {
@@ -1897,15 +1900,10 @@ class TranslationResultContentTest {
 
                 page.transport.respond(race.batchCode, race.batchBody)
                 batchGate.complete(Unit)
+                waitUntil("$label: older batch job finished") { batchJob.isCompleted }
                 if (race.expectedOther != null) {
-                    waitUntil("$label: older batch colors the unreviewed word") {
-                        jitenColorAt(0) == race.expectedOther
-                    }
+                    assertEquals("$label: older batch colors the unreviewed word", race.expectedOther, jitenColorAt(0))
                 } else {
-                    waitUntil("$label: older batch state read ran") {
-                        page.transport.calls.size == 6
-                    }
-                    repeat(5) { idle() }
                     assertNull("$label: non-authoritative batch paints nothing", jitenColorAt(0))
                 }
                 assertEquals(
