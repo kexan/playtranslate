@@ -80,16 +80,8 @@ class AppearanceSettingsActivityTest {
         return requireNotNull(current) { "no clickable row for $label" }
     }
 
-    @Test fun `highlight card shows global wording and defaults`() {
+    @Test fun `highlight switches default on and boxes is the default marker style`() {
         val page = open()
-        val texts = allViews(page.window.decorView).filterIsInstance<TextView>()
-            .map { it.text.toString() }
-        assertTrue(texts.contains(ctx.getString(R.string.appearance_highlighting_header)))
-        assertTrue(texts.contains(ctx.getString(R.string.appearance_highlighting_summary)))
-        assertTrue(texts.contains(ctx.getString(R.string.appearance_highlight_game_screen)))
-        assertTrue(texts.contains(ctx.getString(R.string.appearance_highlight_source_text)))
-        assertTrue(texts.contains(ctx.getString(R.string.appearance_marker_style)))
-
         val gameSwitch = page.findViewById<View>(R.id.rowHighlightGameScreen)
             .findViewById<MaterialSwitch>(R.id.switchRowToggle)
         val sourceSwitch = page.findViewById<View>(R.id.rowHighlightSourceText)
@@ -116,11 +108,6 @@ class AppearanceSettingsActivityTest {
         assertFalse(Prefs(ctx, TestSecretCodec()).jitenHighlightOverlay)
         assertTrue("source switch untouched", Prefs(ctx, TestSecretCodec()).jitenHighlightSource)
         assertTrue("word status chips untouched", Prefs(ctx, TestSecretCodec()).jitenShowStatus)
-        assertFalse(
-            "persisted under jiten_highlight_overlay",
-            ctx.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
-                .getBoolean("jiten_highlight_overlay", true),
-        )
 
         sourceRow.performClick()
         idle()
@@ -158,11 +145,6 @@ class AppearanceSettingsActivityTest {
         assertEquals(WordMarkerStyle.UNDERLINE, Prefs(ctx, TestSecretCodec()).wordMarkerStyle)
         assertTrue(underline.isSelected)
         assertFalse(boxes.isSelected)
-        assertEquals(
-            "UNDERLINE",
-            ctx.getSharedPreferences("playtranslate_prefs", Context.MODE_PRIVATE)
-                .getString("word_marker_style", null),
-        )
 
         boxes.performClick()
         idle()

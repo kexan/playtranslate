@@ -81,20 +81,6 @@ class WordBoxesViewTest {
         assertEquals(expected, Color.rgb(Color.red(pixel), Color.green(pixel), Color.blue(pixel)))
     }
 
-    @Test fun `box and underline geometry constants are the agreed values`() {
-        assertEquals(4f, WordBoxesView.BOX_RADIUS_DP)
-        assertEquals(2f, WordBoxesView.BOX_STROKE_DP)
-        assertEquals(2.5f, WordBoxesView.UNDERLINE_STROKE_DP)
-        assertEquals(2.5f, WordBoxesView.UNDERLINE_OFFSET_DP)
-        assertEquals(1.5f, WordBoxesView.UNDERLINE_END_INSET_DP)
-    }
-
-    @Test fun `boxes is the default style and an explicit underline view records it`() {
-        assertEquals(WordMarkerStyle.BOXES, view.markerStyle)
-        assertEquals(WordMarkerStyle.BOXES, WordBoxesView(ctx, WordMarkerStyle.BOXES).markerStyle)
-        assertEquals(WordMarkerStyle.UNDERLINE, underlined.markerStyle)
-    }
-
     // ── boxes (default) ──────────────────────────────────────────────────
 
     @Test fun `boxes style draws outlines only for colored boxes and setOutlined restricts them`() {

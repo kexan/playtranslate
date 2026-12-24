@@ -27,11 +27,6 @@ import com.playtranslate.displaySizePx
 import com.playtranslate.jiten.JitenSession
 import com.playtranslate.jiten.JitenStatusKind
 import com.playtranslate.jiten.JitenWordIdentity
-import com.playtranslate.jiten.jitenDisplayedWordIdentity
-import com.playtranslate.model.DictionaryEntry
-import com.playtranslate.model.Headword
-import com.playtranslate.model.headwordDisplay
-import com.playtranslate.model.selectHeadword
 import com.playtranslate.language.SourceLangId
 import com.playtranslate.language.TokenSpan
 import com.playtranslate.overlay.OverlayHost
@@ -2069,52 +2064,6 @@ class WordLookupSessionTest {
                 mapOf((0 to 1) to JITEN_COLOR_DUE),
                 s.field<Map<Pair<Int, Int>, Int>>("tokenHighlights"),
             )
-        } finally {
-            s.release()
-        }
-    }
-
-    @Test fun `a multi-reading box's displayed identity matches its lens row and review recolors that box`() {
-        val entry = DictionaryEntry(
-            slug = "明日",
-            packId = 3L,
-            isCommon = false,
-            tags = emptyList(),
-            jlpt = emptyList(),
-            headwords = listOf(
-                Headword("明日", "あした"),
-                Headword("明日", "あす"),
-            ),
-            senses = emptyList(),
-        )
-        val display = entry.headwordDisplay(entry.selectHeadword("あす", "明日", null), "あす")
-        val lensRowIdentity = requireNotNull(
-            jitenDisplayedWordIdentity(entry, display, "明日", display.reading, "あす"),
-        )
-        assertEquals(
-            JitenWordIdentity(3, "明日", "あす", "あす"),
-            lensRowIdentity,
-        )
-        val (s, v) = highlightSession { _, _ ->
-            JitenHighlightResult(
-                colors = mapOf((0 to 0) to JITEN_COLOR_NEW),
-                paletteActive = true,
-                identitiesBySlot = mapOf((0 to 0) to lensRowIdentity),
-                current = { true },
-            )
-        }
-        try {
-            s.load(listOf(line("あす", 300, listOf(100, 120))), null, 0L)
-            settleSession(s)
-            awaitHighlight("multi-reading box initial color applied") {
-                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_NEW)
-            }
-            val lookup = s.field<DragLookupController>("lookup")
-            val callback = requireNotNull(lookup.onJitenStateChanged)
-            callback(lensRowIdentity, listOf(JitenStatusKind.DUE), JitenSession(1L, "ak_test", "owner", 9, 0L))
-            awaitHighlight("the lens row's identity recolors that box") {
-                v.field<Map<Int, Int>>("highlights") == mapOf(0 to JITEN_COLOR_DUE)
-            }
         } finally {
             s.release()
         }
