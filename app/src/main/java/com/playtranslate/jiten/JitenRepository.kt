@@ -792,14 +792,12 @@ class JitenRepository(
     suspend fun isDeckBindingCurrent(session: JitenSession): Boolean =
         stateLock.withLock { isDeckBindingCurrentLocked(session) }
 
-    /** Invalidate only [deckId]'s cached active state when it is still the
-     *  account's selected deck. Never affects another account or deck. */
+    /** Invalidate only [deckId]'s cached active state when the full account
+     *  and deck binding is still current. Never affects another account,
+     *  deck, or a later binding of the same deck id (A -> B -> A). */
     suspend fun invalidateDeckIfCurrent(session: JitenSession, deckId: Int): Boolean =
         stateLock.withLock {
-            if (!isAccountCurrentLocked(session) ||
-                session.deckId != deckId ||
-                prefs.jitenDeckId != deckId
-            ) {
+            if (!isDeckBindingCurrentLocked(session) || session.deckId != deckId) {
                 return@withLock false
             }
             prefs.jitenDeckIsActive = false
@@ -834,7 +832,10 @@ class JitenRepository(
             if (!isAccountCurrentLocked(session)) {
                 Result.failure(JitenAccountChangedException())
             } else {
-                if (fetched.isSuccess) {
+                // Only refresh the selection that initiated this fetch: a
+                // delayed response for an older deck revision (A -> B -> A)
+                // must not overwrite the newer binding's active flag.
+                if (fetched.isSuccess && isDeckBindingCurrentLocked(session)) {
                     val currentId = prefs.jitenDeckId
                     if (currentId >= 0) {
                         val listed = fetched.getOrThrow()

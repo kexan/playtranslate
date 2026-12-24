@@ -426,6 +426,71 @@ class JitenRepositoryTest {
     }
 
     @Test
+    fun `invalidateDeckIfCurrent ignores stale A to B to A binding`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "A", 2)))
+        val a1 = repo.session()!!
+        assertTrue(repo.selectDeck(a1, JitenStudyDeck(8, "B", 2)))
+        assertTrue(repo.selectDeck(repo.session()!!, JitenStudyDeck(7, "A", 2)))
+        val a2 = repo.session()!!
+        val revA2 = repo.currentDeckRevision()
+        val changesA2 = repo.deckChanges.value
+        assertTrue(prefs.jitenDeckIsActive)
+
+        assertFalse(repo.invalidateDeckIfCurrent(a1, 7))
+        assertTrue(prefs.jitenDeckIsActive)
+        assertEquals(7, prefs.jitenDeckId)
+        assertEquals(revA2, repo.currentDeckRevision())
+        assertEquals(changesA2, repo.deckChanges.value)
+        assertTrue(repo.isDeckCurrent(a2))
+    }
+
+    @Test
+    fun `stale studyDecks response does not overwrite newer A to B to A binding`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "A", 2)))
+        val a1 = repo.session()!!
+        val gateBase = CompletableDeferred<Unit>()
+        val gate = SignalingGate(gateBase)
+        transport.respondDelayed(
+            200,
+            """[{"userStudyDeckId":7,"name":"A","deckType":2,"isActive":false}]""",
+            gate,
+        )
+        val job = async(Dispatchers.Default) { repo.studyDecks(a1) }
+        withTimeout(5_000) { gate.awaited.await() }
+
+        assertTrue(repo.selectDeck(a1, JitenStudyDeck(8, "B", 2)))
+        assertTrue(repo.selectDeck(repo.session()!!, JitenStudyDeck(7, "A", 2)))
+        val a2 = repo.session()!!
+        val revA2 = repo.currentDeckRevision()
+        val changesA2 = repo.deckChanges.value
+        assertTrue(prefs.jitenDeckIsActive)
+
+        gateBase.complete(Unit)
+        val staleResult = withTimeout(5_000) { job.await() }
+        assertTrue(staleResult.isSuccess)
+        assertTrue("stale response must not clear the newer binding", prefs.jitenDeckIsActive)
+        assertEquals(7, prefs.jitenDeckId)
+        assertEquals(revA2, repo.currentDeckRevision())
+        assertEquals(changesA2, repo.deckChanges.value)
+
+        // The current binding's response still refreshes normally.
+        transport.respond(
+            200,
+            """[{"userStudyDeckId":7,"name":"A","deckType":2,"isActive":false}]""",
+        )
+        assertTrue(repo.studyDecks(a2).isSuccess)
+        assertFalse(prefs.jitenDeckIsActive)
+        assertTrue(repo.currentDeckRevision() > revA2)
+        assertFalse(repo.isDeckCurrent(a2))
+    }
+
+    @Test
     fun `studyDecks refreshes selected active state and addToDeck refuses inactive destination`() = runBlocking {
         transport.respond(200, """{"mastered":0}""")
         repo.connect("ak_A").getOrThrow()

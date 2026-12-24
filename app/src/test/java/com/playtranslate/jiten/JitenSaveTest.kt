@@ -372,6 +372,37 @@ class JitenSaveTest {
     }
 
     @Test
+    fun `stale old session save does not clear new A binding or write`() = runBlocking {
+        transport.respond(200, """{"mastered":0}""")
+        repo.connect("ak_A").getOrThrow()
+        val base = repo.session()!!
+        assertTrue(repo.selectDeck(base, JitenStudyDeck(7, "A", 2)))
+        val old = repo.session()!!
+        assertTrue(repo.selectDeck(old, JitenStudyDeck(8, "B", 2)))
+        assertTrue(repo.selectDeck(repo.session()!!, JitenStudyDeck(7, "A", 2)))
+        val current = repo.session()!!
+        val revBefore = repo.currentDeckRevision()
+        val changesBefore = repo.deckChanges.value
+        assertTrue(prefs.jitenDeckIsActive)
+
+        cache.bindOwner(old.owner)
+        cache.putResolved(old.owner, JitenCache.resolveKey(identity), JitenKey(10, 0))
+        transport.respond(404, """{}""")
+        val callsBefore = transport.calls.size
+
+        val outcome = saveWordToJiten(repo, old, identity, "食べる。")
+
+        assertEquals(JitenSaveOutcome.PreflightFailed, outcome)
+        assertEquals(callsBefore, transport.calls.size)
+        assertTrue(prefs.jitenDeckIsActive)
+        assertEquals(7, prefs.jitenDeckId)
+        assertEquals(revBefore, repo.currentDeckRevision())
+        assertEquals(changesBefore, repo.deckChanges.value)
+        assertTrue(repo.isDeckCurrent(current))
+        assertEquals(0, transport.calls.count { it.url.contains("/srs/study-decks/") && it.url.endsWith("/words") })
+    }
+
+    @Test
     fun `concurrent saves for same destination key serialize to one POST`() = runBlocking {
         val session = repo.session()!!
         cache.bindOwner(session.owner)

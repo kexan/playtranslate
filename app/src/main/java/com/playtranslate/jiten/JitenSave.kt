@@ -80,9 +80,11 @@ private suspend fun saveWordToJitenLocked(
         if (!repo.isDeckBindingCurrent(session)) return JitenSaveOutcome.PreflightFailed
         if (error is JitenApiException && error.statusCode == 404) {
             // The bound destination deck was deleted/inaccessible: hide it
-            // for the current account and report a definitive no-write.
-            repo.invalidateDeckIfCurrent(session, session.deckId)
-            return JitenSaveOutcome.DeckMissing
+            // only if this exact binding is still current. A stale 404 for
+            // an older A -> B -> A binding must not clear the new one.
+            val invalidated = repo.invalidateDeckIfCurrent(session, session.deckId)
+            return if (invalidated) JitenSaveOutcome.DeckMissing
+            else JitenSaveOutcome.PreflightFailed
         }
         return JitenSaveOutcome.PreflightFailed
     }
